@@ -16,7 +16,7 @@ Our setup streams WebRTC video (AlphaRTC) through an emulated 10 Mbps rate-limit
 
 ## Requirements
 **To run containers:**
-- Linux (recommended)
+- Linux (required), non x86_64 will run significantly slower.
 - Docker Engine
 - ffmpeg
 
@@ -34,3 +34,17 @@ ffmpeg -i your_video.mp4 -t 10 -vf "scale=1280:720,fps=60" -pix_fmt yuv420p medi
 ffmpeg -i your_video.mp4 -t 10 -vn -ar 48000 -ac 1 -c:a pcm_s16le media/rr.wav
 docker compose up -d --build
 ```
+
+## Docker Architecture
+Creates sender and receiver containers connected via a private bridge network (`192.168.10.0/24`). The receiver uses the alphartc image and the sender uses alphartc with embedded mahimahi. `mm-delay` is the Mahimani fixed propogation delay, currently 10ms. `mm-link` is the emulated link with given capacity; this is derived from `traces/`.
+Both conatiners mount the same host directories. `config/` contains sender and receiver json configs. `media/` holds the raw .yuv video and .wav audio file. `traces/` is the mahimahi link traces. `estimator/` holds the AlphaRTC example bandwidth estimator module (required). `out/` has the rx'd video and per packet logs from Mahimahi. After the run is complete the docker containers auto-exit.
+
+Sender container                                    Receiver container
+┌──────────────────────────────────────┐            ┌─────────────────────┐
+│ mm-delay 10 -> mm-link (trace)       │            │                     │
+│  |-> AlphaRTC sender                 │--Docker--->│  AlphaRTC receiver  │
+│      (inside both Mahimahi shells)   │  network   │                     │
+└──────────────────────────────────────┘            └─────────────────────┘
+
+## Outputs
+Outputs. AlphaRTC sender and receiver logs, Mahimahi uplink and downlink packet logs, the received video, and a sample of the estimator’s packet statistics.
