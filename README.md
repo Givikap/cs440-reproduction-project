@@ -30,8 +30,8 @@ Our setup streams WebRTC video (AlphaRTC) through an emulated 10 Mbps rate-limit
 git clone git@github.com:Givikap/cs440-reproduction-project.git reproduction-project
 cd reproduction-project
 docker load -i alphartc.tar.gz
-ffmpeg -i your_video.mp4 -t 10 -vf "scale=1280:720,fps=60" -pix_fmt yuv420p media/rr.yuv
-ffmpeg -i your_video.mp4 -t 10 -vn -ar 48000 -ac 1 -c:a pcm_s16le media/rr.wav
+ffmpeg -i <your_video>.mp4 -t 10 -vf "scale=1280:720,fps=60" -pix_fmt yuv420p media/rr.yuv
+ffmpeg -i <your_video>.mp4 -t 10 -vn -ar 48000 -ac 1 -c:a pcm_s16le media/rr.wav
 docker compose up -d --build
 ```
 
