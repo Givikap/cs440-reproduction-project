@@ -1,0 +1,15 @@
+[project]
+name = "qldl-replication"
+version = "0.1.0"
+requires-python = ">=3.12"
+dependencies = [
+    "imageio-ffmpeg>=0.8.2",
+    "matplotlib>=3.11.2",
+    "pandas>=3.1.1",
+    "yt-dlp[default,deno]>=2026.11.23",
+]
+
+[dependency-groups]
+dev = [
+    "pre-commit>=4.7.0",
+]
