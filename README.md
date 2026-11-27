@@ -30,10 +30,10 @@ docker/build.sh
 
 ## Usage
 ```bash
-docker/run.sh <youtube-url> [--resolution 144p|240p|360p|480p|720p|1080p|1440p|2160p] [--seconds N]
+docker/run.sh <youtube-url> [--resolution 144p|240p|360p|480p|720p|1080p|1440p|2160p] [--fps 24|25|30|48|50|60] [--seconds N]
 ```
-Downloads the video into `media/` (once per video and height), converts the first N seconds
-(default 20) to raw 60 fps video at the given 16:9 resolution (default 720p) and audio (also
+Downloads the video into `media/` (once per video and resolution), converts the first N seconds
+(default 20) to raw video at the given 16:9 resolution (default 720p) and frame rate (default 60 fps) and audio (also
 cached), streams it, and saves everything in a new folder in `artifacts/`.
 
 ## Docker Architecture

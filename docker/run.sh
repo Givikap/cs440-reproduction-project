@@ -4,25 +4,26 @@ set -euo pipefail
 cd "$(dirname "$0")"
 
 usage() {
-    echo "Usage: docker/run.sh <youtube-url> [--resolution 144p|240p|360p|480p|720p|1080p|1440p|2160p] [--seconds N]" >&2
+    echo "Usage: docker/run.sh <youtube-url> [--resolution 144p|240p|360p|480p|720p|1080p|1440p|2160p] [--fps 24|25|30|48|50|60] [--seconds N]" >&2
     exit 1
 }
 
 resolution=720p
-seconds=20
 fps=60
+seconds=20
 url=""
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --resolution) resolution="${2:-}"; shift 2 || usage ;;
+        --fps) fps="${2:-}"; shift 2 || usage ;;
         --seconds) seconds="${2:-}"; shift 2 || usage ;;
         -*) usage ;;
         *) url="$1"; shift ;;
     esac
 done
 
-if [[ -z "$url" || ! "$seconds" =~ ^[0-9]+$ ]]; then
+if [[ -z "$url" || ! "$fps" =~ ^(24|25|30|48|50|60)$ || ! "$seconds" =~ ^[0-9]+$ ]]; then
     usage
 fi
 
@@ -73,7 +74,8 @@ if [[ ! -f "$wav" ]]; then
 fi
 
 # Each run gets its own folder
-run="$(date +%Y-%m-%d_%H-%M-%S)_${id}_${resolution}_${seconds}s"
+run="$(date +%Y-%m-%d_%H-%M-%S)_${id}_${resolution}_${fps}fps_${seconds}s"
+
 mkdir -p "../artifacts/$run"
 
 # Link the inputs; the links resolve to media/ both on the host and in the containers
