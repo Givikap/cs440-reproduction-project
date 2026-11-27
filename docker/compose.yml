@@ -1,26 +1,22 @@
 ---
-name: qldl
+name: qldl-replication
 
 x-alphartc: &alphartc
-  build:
-    context: .
-    args:
-      ALPHARTC_IMAGE: ${ALPHARTC_IMAGE:-alphartc:latest}
   image: qldl-alphartc
   platform: linux/amd64
+  user: "1000:1000"
   restart: "no"
   environment:
     PYTHONPATH: /estimator
     BWE_FIXED_BPS: "8000000"
   volumes:
-    - ./estimator:/estimator:ro
-    - ./config:/config:ro
-    - ./media:/media:ro
-    - ./traces:/traces:ro
-    - ./out:/out
+    - ../estimator:/estimator:ro
+    - ../config:/config:ro
+    - ../media:/media:ro
+    - ../traces:/traces:ro
+    - ../artifacts:/artifacts
 
 x-mahimahi: &mahimahi
-  user: "1000:1000"
   cap_add:
     - NET_ADMIN
     - SYS_ADMIN
@@ -35,15 +31,16 @@ x-mahimahi: &mahimahi
 services:
   sender:
     <<: [*alphartc, *mahimahi]
-    container_name: qldl-sender
+    build: . 
+    container_name: qldl-replication-sender
     command:
       - sh
       - -c
       - >-
         sleep 3 && exec mm-delay 10
         mm-link /traces/fast.trace /traces/fast.trace
-        --uplink-log=/out/mm-uplink.log
-        --downlink-log=/out/mm-downlink.log
+        --uplink-log=/artifacts/mm-uplink.log
+        --downlink-log=/artifacts/mm-downlink.log
         -- peerconnection_serverless /config/sender.json
     depends_on:
       - receiver
@@ -53,28 +50,12 @@ services:
 
   receiver:
     <<: *alphartc
-    container_name: qldl-receiver
+    container_name: qldl-replication-receiver
     command: ["peerconnection_serverless", "/config/receiver.json"]
     networks:
       qldl:
         ipv4_address: 192.168.10.3
 
-  pathcheck:
-      <<: [*alphartc, *mahimahi]
-      profiles: ["check"]
-      container_name: qldl-pathcheck
-      depends_on:
-        - receiver
-      command:
-        - sh
-        - -c
-        - >-
-          sleep 2 && exec mm-delay 10
-          mm-link /traces/fast.trace /traces/fast.trace
-          -- ping -c 10 192.168.10.3
-      networks:
-        qldl:
-          ipv4_address: 192.168.10.4
 networks:
   qldl:
     driver: bridge

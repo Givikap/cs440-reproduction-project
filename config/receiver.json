@@ -30,16 +30,16 @@
   },
   "save_to_file": {
     "enabled": true,
-    "audio": { "file_path": "/out/outaudio_recv.wav" },
+    "audio": { "file_path": "/artifacts/outaudio_recv.wav" },
     "video": {
       "width": 1280,
       "height": 720,
       "fps": 60,
-      "file_path": "/out/outvideo_recv.yuv"
+      "file_path": "/artifacts/outvideo_recv.yuv"
     }
   },
   "logging": {
     "enabled": true,
-    "log_output_path": "/out/receiver.log"
+    "log_output_path": "/artifacts/receiver.log"
   }
 }
