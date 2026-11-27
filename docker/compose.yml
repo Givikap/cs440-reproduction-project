@@ -6,12 +6,12 @@ x-alphartc: &alphartc
   platform: linux/amd64
   user: "1000:1000"
   restart: "no"
+  working_dir: /artifacts/${RUN:-}
   environment:
     PYTHONPATH: /estimator
     BWE_FIXED_BPS: "8000000"
   volumes:
     - ../estimator:/estimator:ro
-    - ../config:/config:ro
     - ../media:/media:ro
     - ../traces:/traces:ro
     - ../artifacts:/artifacts
@@ -31,7 +31,7 @@ x-mahimahi: &mahimahi
 services:
   sender:
     <<: [*alphartc, *mahimahi]
-    build: . 
+    build: .
     container_name: qldl-replication-sender
     command:
       - sh
@@ -39,9 +39,9 @@ services:
       - >-
         sleep 3 && exec mm-delay 10
         mm-link /traces/fast.trace /traces/fast.trace
-        --uplink-log=/artifacts/mm-uplink.log
-        --downlink-log=/artifacts/mm-downlink.log
-        -- peerconnection_serverless /config/sender.json
+        --uplink-log=mm-uplink.log
+        --downlink-log=mm-downlink.log
+        -- peerconnection_serverless sender.json
     depends_on:
       - receiver
     networks:
@@ -51,7 +51,7 @@ services:
   receiver:
     <<: *alphartc
     container_name: qldl-replication-receiver
-    command: ["peerconnection_serverless", "/config/receiver.json"]
+    command: ["peerconnection_serverless", "receiver.json"]
     networks:
       qldl:
         ipv4_address: 192.168.10.3

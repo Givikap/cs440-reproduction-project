@@ -16,29 +16,29 @@ Our setup streams WebRTC video (AlphaRTC) through an emulated 10 Mbps rate-limit
 
 ## Requirements
 - Docker: Docker Engine (recommended), or Docker Desktop (AlphaRTC is amd64-only, so it will run in emulation)
-- ffmpeg
+- [uv](https://docs.astral.sh/uv/)
 
 ## Setup
 ```bash
 git clone git@github.com:Givikap/cs440-reproduction-project.git reproduction-project
 cd reproduction-project
 
+uv sync
+uv run pre-commit install
 docker/build.sh
-
-# Input video and audio (10 s clip)
-mkdir -p media
-ffmpeg -i <your_video>.mp4 -t 10 -vf "scale=1280:720,fps=60" -pix_fmt yuv420p media/rr.yuv
-ffmpeg -i <your_video>.mp4 -t 10 -vn -ar 48000 -ac 1 -c:a pcm_s16le media/rr.wav
 ```
 
 ## Usage
 ```bash
-docker/run.sh
+docker/run.sh <youtube-url> [--resolution 144p|240p|360p|480p|720p|1080p|1440p|2160p] [--seconds N]
 ```
+Downloads the video into `media/` (once per video and height), converts the first N seconds
+(default 20) to raw 60 fps video at the given 16:9 resolution (default 720p) and audio (also
+cached), streams it, and saves everything in a new folder in `artifacts/`.
 
 ## Docker Architecture
 `docker/` holds the Dockerfile, the compose file, and the scripts. Creates sender and receiver containers connected via a private bridge network (`192.168.10.0/24`). The receiver uses the alphartc image and the sender uses alphartc with embedded mahimahi. `mm-delay` is the Mahimahi fixed propagation delay, currently 10ms. `mm-link` is the emulated link with given capacity; this is derived from `traces/`.
-Both containers mount the same host directories. `config/` contains sender and receiver json configs. `media/` holds the raw .yuv video and .wav audio file. `traces/` is the mahimahi link traces. `estimator/` holds the AlphaRTC example bandwidth estimator module (required). `artifacts/` has the rx'd video and per packet logs from Mahimahi. After the run is complete the docker containers auto-exit.
+Both containers mount the same host directories. `config/` contains the sender and receiver json config templates. `media/<id>/` holds each downloaded video and its raw .yuv video and .wav audio. `traces/` is the mahimahi link traces. `estimator/` holds the AlphaRTC example bandwidth estimator module (required). `artifacts/` has one folder per run with its configs (chosen resolution filled in), links to the input `video_in.yuv` and `audio_in.wav`, the AlphaRTC logs, the receiver's `video_out.yuv` and `audio_out.wav`, and the per packet logs from Mahimahi. The containers run inside that folder, so the configs use relative paths. After the run is complete the docker containers auto-exit.
 ```
 Sender container                                    Receiver container
 ┌──────────────────────────────────────┐            ┌─────────────────────┐

@@ -17,7 +17,7 @@
     "webcam": { "enabled": false },
     "video_file": {
       "enabled": true,
-      "file_path": "/media/rr.yuv",
+      "file_path": "video_in.yuv",
       "width": 1280,
       "height": 720,
       "fps": 60
@@ -26,20 +26,20 @@
   },
   "audio_source": {
     "microphone": { "enabled": false },
-    "audio_file": { "enabled": true, "file_path": "/media/rr.wav" }
+    "audio_file": { "enabled": true, "file_path": "audio_in.wav" }
   },
   "save_to_file": {
     "enabled": true,
-    "audio": { "file_path": "/artifacts/outaudio_recv.wav" },
+    "audio": { "file_path": "audio_out.wav" },
     "video": {
       "width": 1280,
       "height": 720,
       "fps": 60,
-      "file_path": "/artifacts/outvideo_recv.yuv"
+      "file_path": "video_out.yuv"
     }
   },
   "logging": {
     "enabled": true,
-    "log_output_path": "/artifacts/receiver.log"
+    "log_output_path": "receiver.log"
   }
 }
