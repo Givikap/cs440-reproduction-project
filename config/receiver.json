@@ -1,6 +1,6 @@
 {
   "serverless_connection": {
-    "autoclose": 30,
+    "autoclose": 10,
     "sender": {
       "enabled": false,
       "dest_ip": "192.168.10.3",

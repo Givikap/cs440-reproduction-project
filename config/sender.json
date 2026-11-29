@@ -1,6 +1,6 @@
 {
   "serverless_connection": {
-    "autoclose": 15,
+    "autoclose": 20,
     "sender": {
       "enabled": true,
       "dest_ip": "192.168.10.3",
@@ -30,12 +30,12 @@
   },
   "save_to_file": {
     "enabled": false,
-    "audio": { "file_path": "sender_audio_out.wav" },
+    "audio": { "file_path": "audio_out.wav" },
     "video": {
       "width": 1280,
       "height": 720,
       "fps": 60,
-      "file_path": "sender_video_out.yuv"
+      "file_path": "video_out.yuv"
     }
   },
   "logging": {

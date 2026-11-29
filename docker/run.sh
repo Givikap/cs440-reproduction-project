@@ -10,8 +10,13 @@ usage() {
 
 resolution=720p
 fps=60
-seconds=20
+seconds=10
 url=""
+
+# Seconds the sender stays up after the receiver closes; the receiver must close first
+close_gap=10
+# Extra seconds to wait for the sender after that before removing it anyway
+close_margin=20
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -82,30 +87,17 @@ mkdir -p "../artifacts/$run"
 ln -s "../$yuv" "../artifacts/$run/video_in.yuv"
 ln -s "../$wav" "../artifacts/$run/audio_in.wav"
 
-# Write this run's configs with the chosen video size
-uv run python - "../artifacts/$run" "$width" "$height" "$fps" << 'EOF'
-import json, sys
-
-folder = sys.argv[1]
-width, height, fps = map(int, sys.argv[2:])
-for side in ("sender", "receiver"):
-    with open(f"../config/{side}.json") as f:
-        config = json.load(f)
-    for video in (config["video_source"]["video_file"], config["save_to_file"]["video"]):
-        video.update(width=width, height=height, fps=fps)
-    with open(f"{folder}/{side}.json", "w") as f:
-        json.dump(config, f, indent=2)
-EOF
+uv run python make_configs.py "$run" "$width" "$height" "$fps" "$seconds" "$close_gap"
 
 # Remove containers on exit, even after an error or Ctrl-C
 trap 'docker compose down --remove-orphans >/dev/null 2>&1 || true' EXIT
-
-# Containers run inside the run folder, so the configs' relative paths land there
 RUN="$run" docker compose up -d
-docker compose wait sender >/dev/null
 
-# Give the receiver up to 30 s to exit on its own and write its stats
-for _ in $(seq 30); do
-    [[ -z "$(docker compose ps -q receiver)" ]] && break
+# The receiver closes first (shorter autoclose); AlphaRTC can hang if its peer closed first
+docker compose wait receiver >/dev/null
+
+# Give the sender its close gap plus the margin to exit on its own
+for _ in $(seq $((close_gap + close_margin))); do
+    [[ -z "$(docker compose ps -q sender)" ]] && break
     sleep 1
 done
