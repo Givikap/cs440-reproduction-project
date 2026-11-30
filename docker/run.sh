@@ -81,11 +81,11 @@ fi
 # Each run gets its own folder
 run="$(date +%Y-%m-%d_%H-%M-%S)_${id}_${resolution}_${fps}fps_${seconds}s"
 
-mkdir -p "../artifacts/$run"
+mkdir -p "../artifacts/data/$run"
 
 # Link the inputs; the links resolve to media/ both on the host and in the containers
-ln -s "../$yuv" "../artifacts/$run/video_in.yuv"
-ln -s "../$wav" "../artifacts/$run/audio_in.wav"
+ln -s "../../$yuv" "../artifacts/data/$run/video_in.yuv"
+ln -s "../../$wav" "../artifacts/data/$run/audio_in.wav"
 
 uv run python make_configs.py "$run" "$width" "$height" "$fps" "$seconds" "$close_gap"
 

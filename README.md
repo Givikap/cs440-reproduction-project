@@ -33,12 +33,17 @@ docker/build.sh
 docker/run.sh <youtube-url> [--resolution 144p|240p|360p|480p|720p|1080p|1440p|2160p] [--fps 24|25|30|48|50|60] [--seconds N]
 ```
 Downloads the video into `media/` (once per video and resolution), converts the first N seconds
-(default 20) to raw video at the given 16:9 resolution (default 720p) and frame rate (default 60 fps) and audio (also
-cached), streams it, and saves everything in a new folder in `artifacts/`.
+(default 10) to raw video at the given 16:9 resolution (default 720p) and frame rate (default 60 fps) and audio (also
+cached), streams it, and saves everything in a new folder in `artifacts/data/`.
+
+```bash
+uv run python analysis/figure4.py artifacts/data/<run>
+```
+Plots Figure 4 from that run into `artifacts/plots/figure4_<run>.pdf`, marking missing data "No data".
 
 ## Docker Architecture
 `docker/` holds the Dockerfile, the compose file, and the scripts. Creates sender and receiver containers connected via a private bridge network (`192.168.10.0/24`). The receiver uses the alphartc image and the sender uses alphartc with embedded mahimahi. `mm-delay` is the Mahimahi fixed propagation delay, currently 10ms. `mm-link` is the emulated link with given capacity; this is derived from `traces/`.
-Both containers mount the same host directories. `config/` contains the sender and receiver json config templates. `media/<id>/` holds each downloaded video and its raw .yuv video and .wav audio. `traces/` is the mahimahi link traces. `estimator/` holds the AlphaRTC example bandwidth estimator module (required). `artifacts/` has one folder per run with its configs (chosen resolution filled in), links to the input `video_in.yuv` and `audio_in.wav`, the AlphaRTC logs, the receiver's `video_out.yuv` and `audio_out.wav`, and the per packet logs from Mahimahi. The containers run inside that folder, so the configs use relative paths. After the run is complete the docker containers auto-exit.
+Both containers mount the same host directories. `config/` contains the sender and receiver json config templates. `media/<id>/` holds each downloaded video and its raw .yuv video and .wav audio. `traces/` is the mahimahi link traces. `estimator/` holds the AlphaRTC example bandwidth estimator module (required). `artifacts/data/` has one folder per run with its configs (chosen resolution filled in), links to the input `video_in.yuv` and `audio_in.wav`, the AlphaRTC logs, the receiver's `video_out.yuv` and `audio_out.wav`, and the per packet logs from Mahimahi. `artifacts/plots/` has the figures. The containers run inside that folder, so the configs use relative paths. After the run is complete the docker containers auto-exit.
 ```
 Sender container                                    Receiver container
 ┌──────────────────────────────────────┐            ┌─────────────────────┐

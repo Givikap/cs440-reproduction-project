@@ -6,7 +6,7 @@ x-alphartc: &alphartc
   platform: linux/amd64
   user: "1000:1000"
   restart: "no"
-  working_dir: /artifacts/${RUN:-}
+  working_dir: /artifacts/data/${RUN:-}
   environment:
     PYTHONPATH: /estimator
     BWE_FIXED_BPS: "8000000"

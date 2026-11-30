@@ -22,7 +22,7 @@ def main():
             config["save_to_file"]["video"],
         ):
             video.update(width=width, height=height, fps=fps)
-        (root / "artifacts" / run / f"{side}.json").write_text(
+        (root / "artifacts" / "data" / run / f"{side}.json").write_text(
             json.dumps(config, indent=2)
         )
 
