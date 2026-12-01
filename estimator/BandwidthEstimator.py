@@ -1,6 +1,9 @@
+import os
+
+
 class Estimator(object):
     def report_states(self, stats: dict):
-        '''
+        """
         stats is a dict with the following items
         {
             "send_time_ms": uint,
@@ -12,8 +15,8 @@ class Estimator(object):
             "header_length": uint,
             "payload_size": uint
         }
-        '''
+        """
         pass
 
-    def get_estimated_bandwidth(self)->int:
-        return int(1e6) # 1Mbps
+    def get_estimated_bandwidth(self) -> int:
+        return int(os.environ.get("BWE_FIXED_BPS", 1000000))

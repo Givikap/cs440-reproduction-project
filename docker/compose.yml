@@ -13,7 +13,6 @@ x-alphartc: &alphartc
   volumes:
     - ../estimator:/estimator:ro
     - ../media:/media:ro
-    - ../traces:/traces:ro
     - ../artifacts:/artifacts
 
 x-mahimahi: &mahimahi
@@ -38,10 +37,12 @@ services:
       - -c
       - >-
         sleep 3 && exec mm-delay 10
-        mm-link /traces/fast.trace /traces/fast.trace
+        mm-link uplink.trace downlink.trace
+        ${LIMIT:+--uplink-queue=droptail --uplink-queue-args=bytes=100000}
         --uplink-log=mm-uplink.log
         --downlink-log=mm-downlink.log
-        -- peerconnection_serverless sender.json
+        -- sh -c '(sleep 15; while true; do iperf3 -c 192.168.10.3 -u -b 5M -l 1400 -t 5 >>iperf.log 2>&1; sleep 30; done) &
+        exec peerconnection_serverless sender.json'
     depends_on:
       - receiver
     networks:
@@ -51,7 +52,7 @@ services:
   receiver:
     <<: *alphartc
     container_name: qldl-replication-receiver
-    command: ["peerconnection_serverless", "receiver.json"]
+    command: ["sh", "-c", "iperf3 -s -D && exec peerconnection_serverless receiver.json"]
     networks:
       qldl:
         ipv4_address: 192.168.10.3

@@ -4,13 +4,14 @@ set -euo pipefail
 cd "$(dirname "$0")"
 
 usage() {
-    echo "Usage: docker/run.sh <youtube-url> [--resolution 144p|240p|360p|480p|720p|1080p|1440p|2160p] [--fps 24|25|30|48|50|60] [--seconds N]" >&2
+    echo "Usage: docker/run.sh <youtube-url> [--resolution 144p|240p|360p|480p|720p|1080p|1440p|2160p] [--fps 24|25|30|48|50|60] [--seconds N] [--limit MBPS]" >&2
     exit 1
 }
 
 resolution=720p
 fps=60
 seconds=10
+limit=""
 url=""
 
 # Seconds the sender stays up after the receiver closes; the receiver must close first
@@ -23,12 +24,13 @@ while [[ $# -gt 0 ]]; do
         --resolution) resolution="${2:-}"; shift 2 || usage ;;
         --fps) fps="${2:-}"; shift 2 || usage ;;
         --seconds) seconds="${2:-}"; shift 2 || usage ;;
+        --limit) limit="${2:-}"; [[ -n "$limit" ]] || usage; shift 2 ;;
         -*) usage ;;
         *) url="$1"; shift ;;
     esac
 done
 
-if [[ -z "$url" || ! "$fps" =~ ^(24|25|30|48|50|60)$ || ! "$seconds" =~ ^[0-9]+$ ]]; then
+if [[ -z "$url" || ! "$fps" =~ ^(24|25|30|48|50|60)$ || ! "$seconds" =~ ^[0-9]+$ || ! "$limit" =~ ^([1-9][0-9]*)?$ ]]; then
     usage
 fi
 
@@ -79,7 +81,7 @@ if [[ ! -f "$wav" ]]; then
 fi
 
 # Each run gets its own folder
-run="$(date +%Y-%m-%d_%H-%M-%S)_${id}_${resolution}_${fps}fps_${seconds}s"
+run="$(date +%Y-%m-%d_%H-%M-%S)_${id}_${resolution}_${fps}fps_${seconds}s${limit:+_${limit}mbps}"
 
 mkdir -p "../artifacts/data/$run"
 
@@ -87,11 +89,20 @@ mkdir -p "../artifacts/data/$run"
 ln -s "../../$yuv" "../artifacts/data/$run/video_in.yuv"
 ln -s "../../$wav" "../artifacts/data/$run/audio_in.wav"
 
+# N Mbps is N 1500-byte packets every 12 ms, spread evenly; Mahimahi loops the file
+write_trace() {
+    for ((i = 1; i <= $1; i++)); do
+        echo $(((i * 12 + $1 - 1) / $1))
+    done > "../artifacts/data/$run/$2"
+}
+write_trace "${limit:-120}" uplink.trace
+write_trace 120 downlink.trace
+
 uv run python make_configs.py "$run" "$width" "$height" "$fps" "$seconds" "$close_gap"
 
 # Remove containers on exit, even after an error or Ctrl-C
 trap 'docker compose down --remove-orphans >/dev/null 2>&1 || true' EXIT
-RUN="$run" docker compose up -d
+RUN="$run" LIMIT="$limit" docker compose up -d
 
 # The receiver closes first (shorter autoclose); AlphaRTC can hang if its peer closed first
 docker compose wait receiver >/dev/null

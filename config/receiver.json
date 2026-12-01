@@ -16,13 +16,13 @@
   "video_source": {
     "webcam": { "enabled": false },
     "video_file": {
-      "enabled": true,
+      "enabled": false,
       "file_path": "video_in.yuv",
       "width": 1280,
       "height": 720,
       "fps": 60
     },
-    "video_disabled": { "enabled": false }
+    "video_disabled": { "enabled": true }
   },
   "audio_source": {
     "microphone": { "enabled": false },

@@ -13,35 +13,41 @@ from matplotlib.ticker import MaxNLocator
 
 def read_mahimahi(path):
     start = None
+    limited = False
     rows = []
     for line in path.read_text().splitlines():
         if line.startswith("# init timestamp:"):
             start = int(line.split(":")[1])
             continue
-        fields = line.split()
-        if len(fields) >= 3 and fields[1] in ("+", "-", "d"):
-            delay = int(fields[3]) if fields[1] == "-" else None
-            rows.append((int(fields[0]) / 1000, fields[1], int(fields[2]), delay))
-    return start, pd.DataFrame(rows, columns=["time", "kind", "bytes", "delay"])
-
-
-def read_video_packets(path):
-    rows = []
-    for line in path.read_text().splitlines():
-        if "packetInfo" not in line:
+        if line.startswith("# queue:"):
+            limited = "infinite" not in line
             continue
-        packet = json.loads(line.partition("): ")[2])["packetInfo"]
-        header = packet["header"]
-        if header["payloadType"] == 125:
-            size = (
-                header["headerLength"] + header["paddingLength"] + packet["payloadSize"]
+        fields = line.split()
+        if len(fields) >= 3 and fields[1] in ("+", "-", "#"):
+            ms = int(fields[0])
+            delay = int(fields[3]) if fields[1] == "-" else 0
+            rows.append(
+                (ms / 1000, (ms - delay) / 1000, fields[1], int(fields[2]), delay)
             )
-            rows.append((packet["arrivalTimeMs"], size))
-    return pd.DataFrame(rows, columns=["arrival_ms", "bytes"])
+    columns = ["time", "arrival", "kind", "bytes", "delay"]
+    return start, limited, pd.DataFrame(rows, columns=columns)
+
+
+def read_last_video_arrival(path):
+    last = 0
+    for line in path.read_text().splitlines():
+        if "packetInfo" in line:
+            packet = json.loads(line.partition("): ")[2])["packetInfo"]
+            last = max(last, packet["arrivalTimeMs"])
+    return last
 
 
 def per_second(times, values, seconds):
     return values.groupby(times.astype(int)).sum().reindex(range(seconds), fill_value=0)
+
+
+def mbps(packets, seconds):
+    return per_second(packets["time"], packets["bytes"], seconds) * 8 / 1e6
 
 
 def no_data(ax):
@@ -64,27 +70,51 @@ def draw_column(axes, run, colors):
             no_data(ax)
         return 0, [None] * 4
 
-    start, link = read_mahimahi(run / "mm-uplink.log")
-    video = read_video_packets(run / "receiver.log")
-    video["time"] = (video["arrival_ms"] - start) / 1000
-    seconds = math.ceil(video["time"].max())
+    iperf_packet_bytes = 1432
 
-    video_mbps = per_second(video["time"], video["bytes"], seconds) * 8 / 1e6
+    start, limited, link = read_mahimahi(run / "mm-uplink.log")
+    seconds = math.ceil((read_last_video_arrival(run / "receiver.log") - start) / 1000)
+
+    opportunities = link[link["kind"] == "#"]
+    packets = link[link["kind"] != "#"]
+    is_cross = packets["bytes"] == iperf_packet_bytes
+    video, cross = packets[~is_cross], packets[is_cross]
+
+    video_mbps = mbps(video[video["kind"] == "-"], seconds)
+    cross_mbps = mbps(cross[cross["kind"] == "-"], seconds)
     throughput.fill_between(
         video_mbps.index, video_mbps, color=colors["video"], alpha=0.5, linewidth=0
     )
+    throughput.fill_between(
+        cross_mbps.index, cross_mbps, color=colors["cross"], alpha=0.5, linewidth=0
+    )
+    top_mbps = max(video_mbps.max(), cross_mbps.max())
+
+    if limited:
+        duration = opportunities["time"].max() - opportunities["time"].min()
+        enforced_mbps = opportunities["bytes"].sum() * 8 / 1e6 / duration
+        throughput.axhline(enforced_mbps, color="black", linestyle="-.", linewidth=1)
+        top_mbps = max(top_mbps, enforced_mbps)
 
     no_data(fps)
 
-    ones = pd.Series(1, index=link.index)
-    arrivals = per_second(link["time"], ones.where(link["kind"] == "+", 0), seconds)
-    dropped = per_second(link["time"], ones.where(link["kind"] == "d", 0), seconds)
-    drop_percent = (dropped / arrivals * 100).fillna(0)
+    arrived = per_second(video["arrival"], (video["kind"] == "+").astype(int), seconds)
+    delivered = per_second(
+        video["arrival"], (video["kind"] == "-").astype(int), seconds
+    )
+    drop_percent = ((arrived - delivered) / arrived * 100).fillna(0)
     drops.plot(drop_percent.index, drop_percent, color="red")
 
-    no_data(latency)
+    departed = video[(video["kind"] == "-") & (video["time"] < seconds)]
+    latency.fill_between(
+        departed["time"],
+        departed["delay"],
+        color=colors["queuing"],
+        alpha=0.5,
+        linewidth=0,
+    )
 
-    return seconds, [video_mbps.max(), None, None, None]
+    return seconds, [top_mbps, None, None, departed["delay"].max()]
 
 
 def add_legend(fig, title, handles, loc, x):
