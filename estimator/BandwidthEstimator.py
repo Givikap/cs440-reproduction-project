@@ -18,4 +18,4 @@ class Estimator:
         """
 
     def get_estimated_bandwidth(self) -> int:
-        return int(os.environ.get("BWE_FIXED_BPS", '1000000'))
+        return int(os.environ.get("BWE_FIXED_BPS", "1000000"))
