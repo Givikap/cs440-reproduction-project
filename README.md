@@ -72,9 +72,11 @@ the run folder name. Note that (b) and (d) are not finished: `--cc explicit` cur
 `estimator/gcc.py`, not DirectABC or QLDL.
 
 ```bash
-uv run python analysis/figure4.py artifacts/data/<run>
+uv run python analysis/figure4.py artifacts/data/<run> [<run> ...]
 ```
-Plots Figure 4 from that run into `artifacts/plots/figure4_<run>.pdf`, marking missing data "No data".
+Plots Figure 4 into `artifacts/plots/`, marking missing data "No data". Each run goes
+into the column its folder name says (`_<cc>_<limiter>`), so the order of the arguments
+does not matter and a run cannot land in the wrong column. `-o` overrides the output path.
 
 ## Docker Architecture
 `docker/` holds the Dockerfile, the compose file, and the scripts. Creates sender and receiver containers connected via a private bridge network (`192.168.10.0/24`). The receiver uses the alphartc image and the sender uses alphartc with embedded mahimahi. `mm-delay` is the Mahimahi fixed propagation delay, currently 10ms. `mm-link` is the emulated link: the uplink (sender to receiver) follows `--limit` and `--limiter`, the downlink is always effectively unlimited since it carries only feedback. `run.sh` generates both traces (`uplink.trace`, `downlink.trace`) in the run folder. Cross traffic: the receiver runs an iperf3 server, and inside the same Mahimahi shell as the sender an iperf3 client sends 5 Mbps UDP for 5 s every 35 s (first burst after 15 s), logged to `iperf.log`. The receiver only receives video. `estimator/` picks the bandwidth estimator with `BWE_ALGO` in the compose file: `gcc` runs `estimator/gcc.py`, anything else returns the fixed `BWE_FIXED_BPS`.

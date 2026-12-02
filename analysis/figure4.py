@@ -10,7 +10,15 @@ import numpy as np
 import pandas as pd
 from matplotlib.lines import Line2D
 from matplotlib.patches import Patch
-from matplotlib.ticker import MaxNLocator
+
+# Bottom to top of the latency stack, which is also the order of its legend
+LATENCY_COMPONENTS = [
+    ("encode", "Encode"),
+    ("transport", "Transport"),
+    ("queuing", "Queuing Delay"),
+    ("jitter", "Jitter Buffer"),
+    ("decode", "Decode"),
+]
 
 
 def read_mahimahi(path):
@@ -142,12 +150,22 @@ def draw_column(axes, run, colors):
     if run is None:
         for ax in axes:
             no_data(ax)
-        return 0, [None] * 4
+        return 0, [None] * 4, [None] * 4
 
     iperf_packet_bytes = 1432
 
     start, queue, link = read_mahimahi(run / "mm-uplink.log")
-    seconds = math.ceil((read_last_video_arrival(run / "receiver.log") - start) / 1000)
+
+    # The axes are the experiment's settings, not whatever the data happened to
+    # reach, so columns stay comparable
+    clip = re.search(r"_(\d+)fps_(\d+)s", run.name)
+    if clip:
+        source_fps, seconds = int(clip.group(1)), int(clip.group(2))
+    else:
+        source_fps = None
+        seconds = math.ceil(
+            (read_last_video_arrival(run / "receiver.log") - start) / 1000
+        )
 
     opportunities = link[link["kind"] == "#"]
     packets = link[link["kind"] != "#"]
@@ -156,13 +174,18 @@ def draw_column(axes, run, colors):
 
     video_mbps = mbps(video[video["kind"] == "-"], seconds)
     cross_mbps = mbps(cross[cross["kind"] == "-"], seconds)
-    throughput.fill_between(
-        video_mbps.index, video_mbps, color=colors["video"], alpha=0.5, linewidth=0
+    # Stacked, so the top of the band is what the link actually carried
+    # Stacked bottom-up in legend order, so the thin cross flow sits underneath
+    # the video flow rather than as a sliver on top of it
+    throughput.stackplot(
+        video_mbps.index,
+        cross_mbps,
+        video_mbps,
+        colors=[colors["cross"], colors["video"]],
+        alpha=0.5,
+        linewidth=0,
     )
-    throughput.fill_between(
-        cross_mbps.index, cross_mbps, color=colors["cross"], alpha=0.5, linewidth=0
-    )
-    top_mbps = max(video_mbps.max(), cross_mbps.max())
+    total_mbps = video_mbps + cross_mbps
 
     # The policer enforces its rate with the buckets, not the trace, so the
     # delivery opportunities would put this line at the link's ~1000 Mbps
@@ -177,7 +200,6 @@ def draw_column(axes, run, colors):
 
     if enforced_mbps is not None:
         throughput.axhline(enforced_mbps, color="black", linestyle="-.", linewidth=1)
-        top_mbps = max(top_mbps, enforced_mbps)
 
     arrived = per_second(video["arrival"], (video["kind"] == "+").astype(int), seconds)
     delivered = per_second(
@@ -202,7 +224,11 @@ def draw_column(axes, run, colors):
             alpha=0.5,
             linewidth=0,
         )
-        return seconds, [top_mbps, None, None, departed["delay"].max()]
+        return (
+            seconds,
+            [total_mbps.max(), None, drop_percent.max(), departed["delay"].max()],
+            [enforced_mbps, None, 100, None],
+        )
 
     rendered = pd.Series(
         [
@@ -216,13 +242,7 @@ def draw_column(axes, run, colors):
         .reindex(range(seconds), fill_value=0)
         .sort_index()
     )
-    fps.fill_between(
-        fps_per_second.index,
-        fps_per_second,
-        color=colors["fps"],
-        alpha=0.5,
-        linewidth=0,
-    )
+    fps.plot(fps_per_second.index, fps_per_second, color=colors["fps"])
 
     # No sequence numbers in the log, so match packets to a frame by send window
     in_order = departed.sort_values("arrival")
@@ -239,7 +259,7 @@ def draw_column(axes, run, colors):
     frames = frame_latency(sender_trace, receiver_trace, queuing_ms)
     frames = frames[frames["time"] - start / 1000 < seconds]
 
-    components = ["encode", "transport", "queuing", "jitter", "decode"]
+    components = [name for name, _ in LATENCY_COMPONENTS]
     latency.stackplot(
         frames["time"] - start / 1000,
         *[frames[component] for component in components],
@@ -249,13 +269,17 @@ def draw_column(axes, run, colors):
     )
 
     total = frames[components].sum(axis=1)
-    return seconds, [top_mbps, fps_per_second.max(), None, total.max()]
+    return (
+        seconds,
+        [total_mbps.max(), fps_per_second.max(), drop_percent.max(), total.max()],
+        [enforced_mbps, source_fps, 100, None],
+    )
 
 
-def add_legend(fig, title, handles, loc, x):
+def add_legend(fig, title, handles, loc, x, ncol=3):
     legend = fig.legend(
         handles=handles,
-        ncol=3,
+        ncol=ncol,
         loc=loc,
         bbox_to_anchor=(x, 0.89),
         fancybox=False,
@@ -294,7 +318,7 @@ def plot(runs, output):
     colors = {
         "cross": "yellow",
         "video": "red",
-        "fps": "steelblue",
+        "fps": "green",
         "encode": "skyblue",
         "decode": "purple",
         "queuing": "yellow",
@@ -330,11 +354,13 @@ def plot(runs, output):
 
         seconds = 0
         maxima = []
+        limits = []
         for col, (caption, run) in enumerate(zip(captions, runs)):
             axes = grid[:, col]
-            run_seconds, run_maxima = draw_column(axes, run, colors)
+            run_seconds, run_maxima, run_limits = draw_column(axes, run, colors)
             seconds = max(seconds, run_seconds)
             maxima.append(run_maxima)
+            limits.append(run_limits)
             for ax, title in zip(axes, titles):
                 ax.set_title(title)
             axes[-1].set_xlabel("Time (s)")
@@ -352,23 +378,24 @@ def plot(runs, output):
             )
 
         for row in range(4):
-            values = [
-                run_maxima[row] for run_maxima in maxima if run_maxima[row] is not None
-            ]
-            top = max(math.ceil(max(values)), 1) if values else None
-            for ax in grid[row]:
-                if top is None:
+            reached = [m[row] for m in maxima if m[row] is not None]
+            setting = [l[row] for l in limits if l[row] is not None]
+            if not reached:
+                for ax in grid[row]:
                     ax.set_yticks([])
-                else:
-                    ax.set_ylim(0, top)
-                    ax.set_yticks([0, top])
+                continue
+            # The ceiling clears the data and the setting, so nothing is cut off
+            # and the enforced-rate line stays inside the axes. The tick is the
+            # setting where there is one, which is the number worth reading.
+            top = max(max(reached), max(setting, default=0)) * 1.08
+            tick = max(setting) if setting else max(math.ceil(max(reached)), 1)
+            for ax in grid[row]:
+                ax.set_ylim(0, top)
+                ax.set_yticks([0, tick])
+                ax.set_yticklabels(["0", f"{round(tick)}"])
 
-        for ax in grid[2]:
-            ax.set_ylim(0, 100)
-            ax.set_yticks([0, 100])
-
-        grid[0, 0].set_xlim(-0.03 * seconds, seconds)
-        grid[0, 0].xaxis.set_major_locator(MaxNLocator(integer=True))
+        grid[0, 0].set_xlim(0, seconds)
+        grid[0, 0].set_xticks(np.linspace(0, seconds, 7))
 
         fig.tight_layout(rect=(0, 0, 1, 0.8), h_pad=1.2, w_pad=3)
 
@@ -398,26 +425,12 @@ def plot(runs, output):
             fig,
             "Per-frame Latency Graph Legend",
             [
-                Patch(color=colors["encode"], alpha=0.5, linewidth=0, label="Encode"),
-                Patch(color=colors["decode"], alpha=0.5, linewidth=0, label="Decode"),
-                Patch(
-                    color=colors["queuing"],
-                    alpha=0.5,
-                    linewidth=0,
-                    label="Queuing Delay",
-                ),
-                Patch(
-                    color=colors["transport"], alpha=0.5, linewidth=0, label="Transport"
-                ),
-                Patch(
-                    color=colors["jitter"],
-                    alpha=0.5,
-                    linewidth=0,
-                    label="Jitter Buffer",
-                ),
+                Patch(color=colors[name], alpha=0.5, linewidth=0, label=label)
+                for name, label in LATENCY_COMPONENTS
             ],
             loc="center left",
             x=0.51,
+            ncol=len(LATENCY_COMPONENTS),
         )
 
         output.parent.mkdir(parents=True, exist_ok=True)
@@ -425,23 +438,56 @@ def plot(runs, output):
         plt.close(fig)
 
 
+# run.sh ends each run folder with _<cc>_<limiter>, which is its column
+COLUMNS = {
+    ("gcc", "shaper"): 0,
+    ("explicit", "shaper"): 1,
+    ("gcc", "policer"): 2,
+    ("explicit", "policer"): 3,
+}
+
+
+def column_of(run):
+    cc, _, limiter = run.name.rpartition("_")
+    key = (cc.rpartition("_")[2], limiter)
+    if key not in COLUMNS:
+        sys.exit(f"{run.name} does not end with a known _<cc>_<limiter>")
+    return COLUMNS[key]
+
+
 def main():
-    parser = argparse.ArgumentParser(description="Plot Figure 4 from one run folder")
-    parser.add_argument("run", type=Path, help="run folder, e.g. artifacts/data/<run>")
+    parser = argparse.ArgumentParser(
+        description="Plot Figure 4, one run per column, each placed by its name"
+    )
+    parser.add_argument("runs", type=Path, nargs="+", help="run folders")
+    parser.add_argument(
+        "-o", "--output", type=Path, help="defaults to artifacts/plots/"
+    )
     args = parser.parse_args()
 
-    run = args.run.resolve()
-    for log in ("mm-uplink.log", "receiver.log"):
-        if not (run / log).is_file():
-            sys.exit(f"No {log} in {run}")
+    runs = [None] * 4
+    for run in args.runs:
+        run = run.resolve()
+        for log in ("mm-uplink.log", "receiver.log"):
+            if not (run / log).is_file():
+                sys.exit(f"No {log} in {run}")
+        column = column_of(run)
+        if runs[column] is not None:
+            sys.exit(f"{run.name} and {runs[column].name} are both column {column + 1}")
+        runs[column] = run
 
-    output = (
-        Path(__file__).resolve().parent.parent
-        / "artifacts"
-        / "plots"
-        / f"figure4_{run.name}.pdf"
-    )
-    plot([run, None, None, None], output)
+    output = args.output
+    if output is None:
+        # Name after the first run, less the part that only names its column
+        stem = args.runs[0].resolve().name.rpartition("_")[0].rpartition("_")[0]
+        output = (
+            Path(__file__).resolve().parent.parent
+            / "artifacts"
+            / "plots"
+            / f"figure4_{stem}.pdf"
+        )
+    plot(runs, output)
+    print(output)
 
 
 if __name__ == "__main__":
