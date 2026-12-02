@@ -21,7 +21,7 @@ Our setup streams WebRTC video (AlphaRTC) through an emulated 10 Mbps rate-limit
 ## Setup
 ```bash
 git clone git@github.com:Givikap/cs440-reproduction-project.git reproduction-project
-git clone git@github.com:hayekr/mahimahi.git mahimahi
+git clone git@github.com:hayekr/mahimahi.git --branch per-flow-round-robin mahimahi
 cd mahimahi
 docker build -f docker/Dockerfile -t mahimahi-rr . --platform linux/amd64
 cd ../reproduction-project
