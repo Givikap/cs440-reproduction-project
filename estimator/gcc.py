@@ -479,7 +479,9 @@ class GCCEstimator:
                     self.rate_control_region_ != "kRcMaxUnknown"
                     and self.avg_max_bitrate_kbps_ >= 0
                 ):
-                    bandwidth_estimation = beta * self.avg_max_bitrate_kbps_ * 1000 + 0.5
+                    bandwidth_estimation = (
+                        beta * self.avg_max_bitrate_kbps_ * 1000 + 0.5
+                    )
                 bandwidth_estimation = min(
                     bandwidth_estimation, self.last_bandwidth_estimation
                 )

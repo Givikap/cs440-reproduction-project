@@ -30,14 +30,46 @@ uv sync
 uv run pre-commit install
 docker/build.sh
 ```
+`docker/build.sh` is the only command you need: it builds AlphaRTC from source
+with our patches if that has not been done, then builds `qldl-alphartc` on top.
+
+The AlphaRTC build is the expensive part -- a ~25 GB git-ignored checkout in `alphartc/`
+and about 15 minutes on a 24-core machine, nearly all of it `gclient sync`
+pulling the WebRTC source. It is kept out of the image on purpose: the checkout
+is reused, so changing a patch recompiles only what changed and takes under a
+minute, where a Dockerfile would start from scratch every time. See
+[docker/alphartc/README.md](docker/alphartc/README.md).
+
+Our patches raise the video bitrate cap, add the per-frame logging Figure 4's
+frame-rate and latency rows need, and restore WebRTC's own GCC. The stock
+release has none of these and fails quietly against it -- the video simply never
+exceeds 2.5 Mbps -- so `docker/build.sh` checks that `alphartc:latest` really is
+our build and rebuilds it if not. `--rebuild-alphartc` forces that.
 
 ## Usage
 ```bash
-docker/run.sh <youtube-url> [--resolution 144p|240p|360p|480p|720p|1080p|1440p|2160p] [--fps 24|25|30|48|50|60] [--seconds N] [--limit MBPS]
+docker/run.sh <youtube-url> [--resolution 144p|240p|360p|480p|720p|1080p|1440p|2160p] [--fps 24|25|30|48|50|60] [--seconds N] [--limit MBPS] [--cc gcc|explicit] [--limiter shaper|policer]
 ```
 Downloads the video into `media/` (once per video and resolution), converts the first N seconds
-(default 10) to raw video at the given 16:9 resolution (default 720p) and frame rate (default 60 fps) and audio (also
-cached), streams it, and saves everything in a new folder in `artifacts/data/`. `--limit` sets the uplink rate in whole Mbps with a 100 KB drop-tail queue; without it the link is 120 Mbps with an infinite queue.
+(default 10) to raw video at the given 16:9 resolution (default 720p) and frame rate (default 60 fps) and audio (also cached), streams it, and saves everything in a new folder in `artifacts/data/`. `--limit` sets the rate to enforce, in whole Mbps; without it the link is effectively unlimited with an infinite queue.
+
+`--limiter` picks how that rate is enforced and `--cc` picks the sender's congestion
+control, which together give Figure 4's four columns:
+
+| Column | `--cc` | `--limiter` |
+|---|---|---|
+| (a) GCC + Shaper | `gcc` | `shaper` |
+| (b) Explicit Rate + Shaper | `explicit` | `shaper` |
+| (c) GCC + Policer | `gcc` | `policer` |
+| (d) QLDL | `explicit` | `policer` |
+
+The shaper enforces the rate with the Mahimahi trace and buffers behind it in a 100 KB
+per-flow round-robin queue. The policer runs the trace at ~1 Gbps instead and enforces the
+rate with a 1.5 MB token bucket per flow, dropping what does not fit rather than queuing it.
+`--cc gcc` runs WebRTC's own GCC on the sender; `--cc explicit` takes the rate from the
+receiver's estimator, which is what the explicit-rate columns need. Both settings go into
+the run folder name. Note that (b) and (d) are not finished: `--cc explicit` currently runs
+`estimator/gcc.py`, not DirectABC or QLDL.
 
 ```bash
 uv run python analysis/figure4.py artifacts/data/<run>
@@ -45,7 +77,7 @@ uv run python analysis/figure4.py artifacts/data/<run>
 Plots Figure 4 from that run into `artifacts/plots/figure4_<run>.pdf`, marking missing data "No data".
 
 ## Docker Architecture
-`docker/` holds the Dockerfile, the compose file, and the scripts. Creates sender and receiver containers connected via a private bridge network (`192.168.10.0/24`). The receiver uses the alphartc image and the sender uses alphartc with embedded mahimahi. `mm-delay` is the Mahimahi fixed propagation delay, currently 10ms. `mm-link` is the emulated link: the uplink (sender to receiver) follows `--limit`, the downlink is always 120 Mbps. `run.sh` generates both traces (`uplink.trace`, `downlink.trace`) in the run folder. Cross traffic: the receiver runs an iperf3 server, and inside the same Mahimahi shell as the sender an iperf3 client sends 5 Mbps UDP for 5 s every 35 s (first burst after 15 s), logged to `iperf.log`. The receiver only receives video. `estimator/` sends AlphaRTC a fixed rate from `BWE_FIXED_BPS` in the compose file (a stand-in until GCC works).
+`docker/` holds the Dockerfile, the compose file, and the scripts. Creates sender and receiver containers connected via a private bridge network (`192.168.10.0/24`). The receiver uses the alphartc image and the sender uses alphartc with embedded mahimahi. `mm-delay` is the Mahimahi fixed propagation delay, currently 10ms. `mm-link` is the emulated link: the uplink (sender to receiver) follows `--limit` and `--limiter`, the downlink is always effectively unlimited since it carries only feedback. `run.sh` generates both traces (`uplink.trace`, `downlink.trace`) in the run folder. Cross traffic: the receiver runs an iperf3 server, and inside the same Mahimahi shell as the sender an iperf3 client sends 5 Mbps UDP for 5 s every 35 s (first burst after 15 s), logged to `iperf.log`. The receiver only receives video. `estimator/` picks the bandwidth estimator with `BWE_ALGO` in the compose file: `gcc` runs `estimator/gcc.py`, anything else returns the fixed `BWE_FIXED_BPS`.
 Both containers mount the same host directories. `config/` contains the sender and receiver json config templates. `media/<id>/` holds each downloaded video and its raw .yuv video and .wav audio. `artifacts/data/` has one folder per run with its configs (chosen resolution filled in), links to the input `video_in.yuv` and `audio_in.wav`, the AlphaRTC logs, the receiver's `video_out.yuv` and `audio_out.wav`, and the per packet logs from Mahimahi. `artifacts/plots/` has the figures. The containers run inside that folder, so the configs use relative paths. After the run is complete the docker containers auto-exit.
 ```
 Sender container                                    Receiver container
@@ -56,4 +88,12 @@ Sender container                                    Receiver container
 └──────────────────────────────────────┘            └─────────────────────┘
 ```
 ## Outputs
-Outputs. AlphaRTC sender and receiver logs, Mahimahi uplink and downlink packet logs, the received video, and a sample of the estimator’s packet statistics.
+AlphaRTC sender and receiver logs, Mahimahi uplink and downlink packet logs, the received video, and a sample of the estimator's packet statistics.
+
+Both AlphaRTC logs also carry one `FRAMETRACE` line per frame stage from our
+rebuild: `captured`, `encoded`, `sending`, `first_packet_sent`,
+`last_packet_sent` on the sender and `complete`, `decode_start`, `decode_end`,
+`rendered` on the receiver. These are the source for Figure 4's frame-rate row
+and its latency breakdown. Every line carries `utc_ms`, so the two sides and the
+Mahimahi logs share one time base; `sending` carries both the encoder and wire
+RTP timestamps, which is what lets a sender frame be matched to a receiver one.

@@ -1,10 +1,12 @@
 import argparse
 import json
 import math
+import re
 import sys
 from pathlib import Path
 
 import matplotlib.pyplot as plt
+import numpy as np
 import pandas as pd
 from matplotlib.lines import Line2D
 from matplotlib.patches import Patch
@@ -13,14 +15,14 @@ from matplotlib.ticker import MaxNLocator
 
 def read_mahimahi(path):
     start = None
-    limited = False
+    queue = ""
     rows = []
     for line in path.read_text().splitlines():
         if line.startswith("# init timestamp:"):
             start = int(line.split(":")[1])
             continue
         if line.startswith("# queue:"):
-            limited = "infinite" not in line
+            queue = line.partition(":")[2].strip()
             continue
         fields = line.split()
         if len(fields) >= 3 and fields[1] in ("+", "-", "#"):
@@ -30,7 +32,7 @@ def read_mahimahi(path):
                 (ms / 1000, (ms - delay) / 1000, fields[1], int(fields[2]), delay)
             )
     columns = ["time", "arrival", "kind", "bytes", "delay"]
-    return start, limited, pd.DataFrame(rows, columns=columns)
+    return start, queue, pd.DataFrame(rows, columns=columns)
 
 
 def read_last_video_arrival(path):
@@ -40,6 +42,78 @@ def read_last_video_arrival(path):
             packet = json.loads(line.partition("): ")[2])["packetInfo"]
             last = max(last, packet["arrivalTimeMs"])
     return last
+
+
+def read_frame_trace(path):
+    """FRAMETRACE lines from one side's log, as {stage: {rtp_timestamp: fields}}.
+
+    Every line carries utc_ms, so both logs and Mahimahi's share a time base.
+    """
+    stages = {}
+    for line in path.read_text().splitlines():
+        _, found, rest = line.partition("FRAMETRACE ")
+        if not found:
+            continue
+        fields = {}
+        stage = None
+        for token in rest.split():
+            key, _, value = token.partition("=")
+            if key == "stage":
+                stage = value
+            elif value.lstrip("-").isdigit():
+                fields[key] = int(value)
+        if stage is None or "rtp_timestamp" not in fields:
+            continue
+        stages.setdefault(stage, {})[fields["rtp_timestamp"]] = fields
+    return stages
+
+
+def frame_latency(sender_trace, receiver_trace, queuing_ms):
+    """Per-frame latency, one column per component Figure 4 stacks.
+
+    Keyed by render time in seconds. queuing_ms() supplies the in-network
+    queuing, which is part of the wire time and so comes out of transport.
+    """
+    sending = sender_trace.get("sending", {})
+    sent = sender_trace.get("first_packet_sent", {})
+    captured = sender_trace.get("captured", {})
+    encoded = sender_trace.get("encoded", {})
+
+    rows = []
+    for wire_ts, frame in sending.items():
+        encoder_ts = frame.get("encoder_rtp_timestamp")
+        first_sent = sent.get(wire_ts)
+        stages = [
+            captured.get(encoder_ts),
+            encoded.get(encoder_ts),
+            receiver_trace.get("complete", {}).get(wire_ts),
+            receiver_trace.get("decode_start", {}).get(wire_ts),
+            receiver_trace.get("decode_end", {}).get(wire_ts),
+            receiver_trace.get("rendered", {}).get(wire_ts),
+        ]
+        if encoder_ts is None or first_sent is None:
+            continue
+        if any(stage is None for stage in stages):
+            continue
+        capture, encode, complete, start, end, render = (s["utc_ms"] for s in stages)
+
+        queuing = queuing_ms(first_sent["utc_ms"], complete)
+        # Wire time less the queuing Mahimahi already accounts for
+        transport = max(0.0, (complete - encode) - queuing)
+
+        rows.append(
+            {
+                "time": render / 1000,
+                "encode": max(0, encode - capture),
+                "transport": transport,
+                "queuing": queuing,
+                "jitter": max(0, start - complete),
+                "decode": max(0, end - start),
+            }
+        )
+
+    columns = ["time", "encode", "transport", "queuing", "jitter", "decode"]
+    return pd.DataFrame(rows, columns=columns).sort_values("time")
 
 
 def per_second(times, values, seconds):
@@ -72,7 +146,7 @@ def draw_column(axes, run, colors):
 
     iperf_packet_bytes = 1432
 
-    start, limited, link = read_mahimahi(run / "mm-uplink.log")
+    start, queue, link = read_mahimahi(run / "mm-uplink.log")
     seconds = math.ceil((read_last_video_arrival(run / "receiver.log") - start) / 1000)
 
     opportunities = link[link["kind"] == "#"]
@@ -90,13 +164,20 @@ def draw_column(axes, run, colors):
     )
     top_mbps = max(video_mbps.max(), cross_mbps.max())
 
-    if limited:
+    # The policer enforces its rate with the buckets, not the trace, so the
+    # delivery opportunities would put this line at the link's ~1000 Mbps
+    policed = re.search(r"token-bucket-policer.*?rate=(\d+)kbps", queue)
+    if policed:
+        enforced_mbps = int(policed.group(1)) / 1000
+    elif "infinite" not in queue:
         duration = opportunities["time"].max() - opportunities["time"].min()
         enforced_mbps = opportunities["bytes"].sum() * 8 / 1e6 / duration
+    else:
+        enforced_mbps = None
+
+    if enforced_mbps is not None:
         throughput.axhline(enforced_mbps, color="black", linestyle="-.", linewidth=1)
         top_mbps = max(top_mbps, enforced_mbps)
-
-    no_data(fps)
 
     arrived = per_second(video["arrival"], (video["kind"] == "+").astype(int), seconds)
     delivered = per_second(
@@ -106,15 +187,69 @@ def draw_column(axes, run, colors):
     drops.plot(drop_percent.index, drop_percent, color="red")
 
     departed = video[(video["kind"] == "-") & (video["time"] < seconds)]
-    latency.fill_between(
-        departed["time"],
-        departed["delay"],
-        color=colors["queuing"],
+
+    sender_trace = read_frame_trace(run / "sender.log")
+    receiver_trace = read_frame_trace(run / "receiver.log")
+
+    rendered_frames = receiver_trace.get("rendered", {}).values()
+    if not any("utc_ms" in frame for frame in rendered_frames):
+        # Predates the rebuild: fall back to what Mahimahi gives on its own
+        no_data(fps)
+        latency.fill_between(
+            departed["time"],
+            departed["delay"],
+            color=colors["queuing"],
+            alpha=0.5,
+            linewidth=0,
+        )
+        return seconds, [top_mbps, None, None, departed["delay"].max()]
+
+    rendered = pd.Series(
+        [
+            frame["utc_ms"] / 1000 - start / 1000
+            for frame in receiver_trace["rendered"].values()
+        ]
+    )
+    fps_per_second = (
+        rendered.astype(int)
+        .value_counts()
+        .reindex(range(seconds), fill_value=0)
+        .sort_index()
+    )
+    fps.fill_between(
+        fps_per_second.index,
+        fps_per_second,
+        color=colors["fps"],
         alpha=0.5,
         linewidth=0,
     )
 
-    return seconds, [top_mbps, None, None, departed["delay"].max()]
+    # No sequence numbers in the log, so match packets to a frame by send window
+    in_order = departed.sort_values("arrival")
+    arrivals = in_order["arrival"].to_numpy() * 1000 + start
+    totals = np.concatenate([[0.0], np.cumsum(in_order["delay"].to_numpy())])
+
+    def queuing_ms(sent_utc_ms, complete_utc_ms):
+        low = np.searchsorted(arrivals, sent_utc_ms, "left")
+        high = np.searchsorted(arrivals, complete_utc_ms, "right")
+        if high <= low:
+            return 0.0
+        return float((totals[high] - totals[low]) / (high - low))
+
+    frames = frame_latency(sender_trace, receiver_trace, queuing_ms)
+    frames = frames[frames["time"] - start / 1000 < seconds]
+
+    components = ["encode", "transport", "queuing", "jitter", "decode"]
+    latency.stackplot(
+        frames["time"] - start / 1000,
+        *[frames[component] for component in components],
+        colors=[colors[component] for component in components],
+        alpha=0.5,
+        linewidth=0,
+    )
+
+    total = frames[components].sum(axis=1)
+    return seconds, [top_mbps, fps_per_second.max(), None, total.max()]
 
 
 def add_legend(fig, title, handles, loc, x):
@@ -159,6 +294,7 @@ def plot(runs, output):
     colors = {
         "cross": "yellow",
         "video": "red",
+        "fps": "steelblue",
         "encode": "skyblue",
         "decode": "purple",
         "queuing": "yellow",

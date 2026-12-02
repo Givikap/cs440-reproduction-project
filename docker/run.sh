@@ -1,10 +1,13 @@
 #!/usr/bin/env bash
 
+# Run one experiment: fetch and convert the video, stream it over the emulated
+# link, and save the logs to artifacts/data/<run>/
+
 set -euo pipefail
 cd "$(dirname "$0")"
 
 usage() {
-    echo "Usage: docker/run.sh <youtube-url> [--resolution 144p|240p|360p|480p|720p|1080p|1440p|2160p] [--fps 24|25|30|48|50|60] [--seconds N] [--limit MBPS]" >&2
+    echo "Usage: docker/run.sh <youtube-url> [--resolution 144p|240p|360p|480p|720p|1080p|1440p|2160p] [--fps 24|25|30|48|50|60] [--seconds N] [--limit MBPS] [--cc gcc|explicit] [--limiter shaper|policer]" >&2
     exit 1
 }
 
@@ -12,7 +15,14 @@ resolution=720p
 fps=60
 seconds=10
 limit=""
+limiter=shaper
+cc=explicit
 url=""
+
+shaper_queue_bytes=100000
+policer_bucket_bytes=1500000
+# Any link that must not be the bottleneck (~1 Gbps behind the paper's policer)
+unlimited_mbps=1000
 
 # Seconds the sender stays up after the receiver closes; the receiver must close first
 close_gap=10
@@ -25,6 +35,8 @@ while [[ $# -gt 0 ]]; do
         --fps) fps="${2:-}"; shift 2 || usage ;;
         --seconds) seconds="${2:-}"; shift 2 || usage ;;
         --limit) limit="${2:-}"; [[ -n "$limit" ]] || usage; shift 2 ;;
+        --cc) cc="${2:-}"; shift 2 || usage ;;
+        --limiter) limiter="${2:-}"; shift 2 || usage ;;
         -*) usage ;;
         *) url="$1"; shift ;;
     esac
@@ -32,6 +44,15 @@ done
 
 if [[ -z "$url" || ! "$fps" =~ ^(24|25|30|48|50|60)$ || ! "$seconds" =~ ^[0-9]+$ || ! "$limit" =~ ^([1-9][0-9]*)?$ ]]; then
     usage
+fi
+
+if [[ ! "$limiter" =~ ^(shaper|policer)$ || ! "$cc" =~ ^(gcc|explicit)$ ]]; then
+    usage
+fi
+
+if [[ "$limiter" == "policer" && -z "$limit" ]]; then
+    echo "--limiter policer needs --limit, which is the rate it enforces" >&2
+    exit 1
 fi
 
 # YouTube's resolutions: height x width
@@ -81,7 +102,7 @@ if [[ ! -f "$wav" ]]; then
 fi
 
 # Each run gets its own folder
-run="$(date +%Y-%m-%d_%H-%M-%S)_${id}_${resolution}_${fps}fps_${seconds}s${limit:+_${limit}mbps}"
+run="$(date +%Y-%m-%d_%H-%M-%S)_${id}_${resolution}_${fps}fps_${seconds}s${limit:+_${limit}mbps}_${cc}_${limiter}"
 
 mkdir -p "../artifacts/data/$run"
 
@@ -95,14 +116,22 @@ write_trace() {
         echo $(((i * 12 + $1 - 1) / $1))
     done > "../artifacts/data/$run/$2"
 }
-write_trace "${limit:-120}" uplink.trace
-write_trace 120 downlink.trace
+# Only the shaper enforces the rate with the trace; the policer uses its buckets
+if [[ "$limiter" == "policer" ]]; then
+    write_trace "$unlimited_mbps" uplink.trace
+    queue_args="--uplink-queue=policer --uplink-queue-args=rate=$((limit * 1000)),bytes=$policer_bucket_bytes"
+else
+    write_trace "${limit:-$unlimited_mbps}" uplink.trace
+    queue_args="${limit:+--uplink-queue=roundrobin --uplink-queue-args=bytes=$shaper_queue_bytes}"
+fi
+# Only RTCP feedback goes back to the sender, so this rate never binds
+write_trace "$unlimited_mbps" downlink.trace
 
-uv run python make_configs.py "$run" "$width" "$height" "$fps" "$seconds" "$close_gap"
+uv run python make_configs.py "$run" "$width" "$height" "$fps" "$seconds" "$close_gap" "$cc"
 
 # Remove containers on exit, even after an error or Ctrl-C
 trap 'docker compose down --remove-orphans >/dev/null 2>&1 || true' EXIT
-RUN="$run" LIMIT="$limit" docker compose up -d
+RUN="$run" QUEUE_ARGS="$queue_args" docker compose up -d
 
 # The receiver closes first (shorter autoclose); AlphaRTC can hang if its peer closed first
 docker compose wait receiver >/dev/null

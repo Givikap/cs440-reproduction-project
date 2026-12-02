@@ -1,0 +1,182 @@
+From 83a32d5e802b5e1e7203c6c7ee9f9fa41dd2ec83 Mon Sep 17 00:00:00 2001
+From: Kaito Sekiya <kaitosekiya@outlook.com>
+Date: Wed, 2 Dec 2026 09:23:44 -0600
+Subject: [PATCH 3/4] Add per-frame FRAMETRACE logging
+
+Figure 4's frame-rate row and four of its five latency components have no
+source in the stock logs. Emit one line per frame stage through the existing
+FileLogSink. Stages and how they join up: docker/alphartc/README.md.
+---
+ call/rtp_video_sender.cc                     |  7 +++++
+ modules/rtp_rtcp/source/rtp_sender_egress.cc | 27 ++++++++++++++++++++
+ modules/rtp_rtcp/source/rtp_sender_egress.h  |  3 +++
+ video/video_receive_stream2.cc               | 24 +++++++++++++++++
+ video/video_stream_encoder.cc                | 14 ++++++++++
+ 5 files changed, 75 insertions(+)
+
+diff --git a/call/rtp_video_sender.cc b/call/rtp_video_sender.cc
+index b6cb054..5cd8bd6 100644
+--- a/call/rtp_video_sender.cc
++++ b/call/rtp_video_sender.cc
+@@ -30,6 +30,7 @@
+ #include "rtc_base/checks.h"
+ #include "rtc_base/location.h"
+ #include "rtc_base/logging.h"
++#include "rtc_base/time_utils.h"
+ 
+ namespace webrtc {
+ 
+@@ -519,6 +520,12 @@ EncodedImageCallback::Result RtpVideoSender::OnEncodedImage(
+       encoded_image.Timestamp() +
+       rtp_streams_[stream_index].rtp_rtcp->StartTimestamp();
+ 
++  // The one place both timebases are in scope, so the only place the sender's
++  // stages can be tied to the receiver's
++  RTC_LOG(LS_INFO) << "FRAMETRACE stage=sending rtp_timestamp=" << rtp_timestamp
++                   << " encoder_rtp_timestamp=" << encoded_image.Timestamp()
++                   << " utc_ms=" << rtc::TimeUTCMillis();
++
+   // RTCPSender has it's own copy of the timestamp offset, added in
+   // RTCPSender::BuildSR, hence we must not add the in the offset for this call.
+   // TODO(nisse): Delete RTCPSender:timestamp_offset_, and see if we can confine
+diff --git a/modules/rtp_rtcp/source/rtp_sender_egress.cc b/modules/rtp_rtcp/source/rtp_sender_egress.cc
+index 6d5477b..05d52d9 100644
+--- a/modules/rtp_rtcp/source/rtp_sender_egress.cc
++++ b/modules/rtp_rtcp/source/rtp_sender_egress.cc
+@@ -19,6 +19,7 @@
+ #include "logging/rtc_event_log/events/rtc_event_rtp_packet_outgoing.h"
+ #include "modules/remote_bitrate_estimator/test/bwe_test_logging.h"
+ #include "rtc_base/logging.h"
++#include "rtc_base/time_utils.h"
+ 
+ namespace webrtc {
+ namespace {
+@@ -95,6 +96,32 @@ void RtpSenderEgress::SendPacket(RtpPacketToSend* packet,
+   RTC_DCHECK(HasCorrectSsrc(*packet));
+   int64_t now_ms = clock_->TimeInMilliseconds();
+ 
++  // First and last packet only: the log sink fflushes per line, so tracing
++  // every packet would perturb the timing being measured
++  if (!is_audio_ && packet->packet_type() == RtpPacketMediaType::kVideo) {
++    const uint32_t trace_rtp_timestamp = packet->Timestamp();
++    bool is_first_of_frame = false;
++    {
++      rtc::CritScope lock(&lock_);
++      if (!frametrace_seen_any_ ||
++          frametrace_rtp_timestamp_ != trace_rtp_timestamp) {
++        frametrace_rtp_timestamp_ = trace_rtp_timestamp;
++        frametrace_seen_any_ = true;
++        is_first_of_frame = true;
++      }
++    }
++    if (is_first_of_frame) {
++      RTC_LOG(LS_INFO) << "FRAMETRACE stage=first_packet_sent rtp_timestamp="
++                       << trace_rtp_timestamp << " log_time_ms=" << now_ms
++                       << " utc_ms=" << rtc::TimeUTCMillis();
++    }
++    if (packet->Marker()) {
++      RTC_LOG(LS_INFO) << "FRAMETRACE stage=last_packet_sent rtp_timestamp="
++                       << trace_rtp_timestamp << " log_time_ms=" << now_ms
++                       << " utc_ms=" << rtc::TimeUTCMillis();
++    }
++  }
++
+   if (is_audio_) {
+ #if BWE_TEST_LOGGING_COMPILE_TIME_ENABLE
+     BWE_TEST_LOGGING_PLOT_WITH_SSRC(1, "AudioTotBitrate_kbps", now_ms,
+diff --git a/modules/rtp_rtcp/source/rtp_sender_egress.h b/modules/rtp_rtcp/source/rtp_sender_egress.h
+index c9ecde3..db1180d 100644
+--- a/modules/rtp_rtcp/source/rtp_sender_egress.h
++++ b/modules/rtp_rtcp/source/rtp_sender_egress.h
+@@ -123,6 +123,9 @@ class RtpSenderEgress {
+ 
+   rtc::CriticalSection lock_;
+   bool media_has_been_sent_ RTC_GUARDED_BY(lock_);
++  // Frame whose first packet was last traced
++  uint32_t frametrace_rtp_timestamp_ RTC_GUARDED_BY(lock_) = 0;
++  bool frametrace_seen_any_ RTC_GUARDED_BY(lock_) = false;
+   bool force_part_of_allocation_ RTC_GUARDED_BY(lock_);
+   uint32_t timestamp_offset_ RTC_GUARDED_BY(lock_);
+ 
+diff --git a/video/video_receive_stream2.cc b/video/video_receive_stream2.cc
+index b1b482d..01dd7c5 100644
+--- a/video/video_receive_stream2.cc
++++ b/video/video_receive_stream2.cc
+@@ -489,6 +489,12 @@ int VideoReceiveStream2::GetBaseMinimumPlayoutDelayMs() const {
+ void VideoReceiveStream2::OnFrame(const VideoFrame& video_frame) {
+   VideoFrameMetaData frame_meta(video_frame, clock_->CurrentTime());
+ 
++  // The frame the viewer sees: these lines per second are the decoded FPS
++  RTC_LOG(LS_INFO) << "FRAMETRACE stage=rendered rtp_timestamp="
++                   << video_frame.timestamp()
++                   << " log_time_ms=" << clock_->TimeInMilliseconds()
++                   << " utc_ms=" << rtc::TimeUTCMillis();
++
+   worker_thread_->PostTask(
+       ToQueuedTask(task_safety_, [frame_meta, this]() {
+         RTC_DCHECK_RUN_ON(&worker_sequence_checker_);
+@@ -536,6 +542,12 @@ void VideoReceiveStream2::OnCompleteFrame(
+   RTC_DCHECK_RUN_ON(&network_sequence_checker_);
+   // TODO(https://bugs.webrtc.org/9974): Consider removing this workaround.
+   int64_t time_now_ms = clock_->TimeInMilliseconds();
++
++  // All packets arrived: ends transport, begins the jitter-buffer wait
++  RTC_LOG(LS_INFO) << "FRAMETRACE stage=complete rtp_timestamp="
++                   << frame->Timestamp() << " size_bytes=" << frame->size()
++                   << " log_time_ms=" << time_now_ms
++                   << " utc_ms=" << rtc::TimeUTCMillis();
+   if (last_complete_frame_time_ms_ > 0 &&
+       time_now_ms - last_complete_frame_time_ms_ > kInactiveStreamThresholdMs) {
+     frame_buffer_->Clear();
+@@ -651,7 +663,19 @@ void VideoReceiveStream2::HandleEncodedFrame(
+   stats_proxy_.OnPreDecode(frame->CodecSpecific()->codecType, qp);
+   HandleKeyFrameGeneration(frame->FrameType() == VideoFrameType::kVideoFrameKey,
+                            now_ms);
++
++  const uint32_t trace_rtp_timestamp = frame->Timestamp();
++  RTC_LOG(LS_INFO) << "FRAMETRACE stage=decode_start rtp_timestamp="
++                   << trace_rtp_timestamp
++                   << " log_time_ms=" << clock_->TimeInMilliseconds()
++                   << " utc_ms=" << rtc::TimeUTCMillis();
++
+   int decode_result = video_receiver_.Decode(frame.get());
++
++  RTC_LOG(LS_INFO) << "FRAMETRACE stage=decode_end rtp_timestamp="
++                   << trace_rtp_timestamp << " decode_result=" << decode_result
++                   << " log_time_ms=" << clock_->TimeInMilliseconds()
++                   << " utc_ms=" << rtc::TimeUTCMillis();
+   if (decode_result == WEBRTC_VIDEO_CODEC_OK ||
+       decode_result == WEBRTC_VIDEO_CODEC_OK_REQUEST_KEYFRAME) {
+     keyframe_required_ = false;
+diff --git a/video/video_stream_encoder.cc b/video/video_stream_encoder.cc
+index 2684c4a..4bd62a0 100644
+--- a/video/video_stream_encoder.cc
++++ b/video/video_stream_encoder.cc
+@@ -848,6 +848,13 @@ void VideoStreamEncoder::OnFrame(const VideoFrame& video_frame) {
+   incoming_frame.set_timestamp(
+       kMsToRtpTimestamp * static_cast<uint32_t>(incoming_frame.ntp_time_ms()));
+ 
++  // Logged after the line above, which assigns the key every stage uses
++  RTC_LOG(LS_INFO) << "FRAMETRACE stage=captured rtp_timestamp="
++                   << incoming_frame.timestamp()
++                   << " capture_time_us=" << incoming_frame.timestamp_us()
++                   << " log_time_ms=" << clock_->TimeInMilliseconds()
++                   << " utc_ms=" << rtc::TimeUTCMillis();
++
+   if (incoming_frame.ntp_time_ms() <= last_captured_timestamp_) {
+     // We don't allow the same capture time for two frames, drop this one.
+     RTC_LOG(LS_WARNING) << "Same/old NTP timestamp ("
+@@ -1426,6 +1433,13 @@ EncodedImageCallback::Result VideoStreamEncoder::OnEncodedImage(
+     const RTPFragmentationHeader* fragmentation) {
+   TRACE_EVENT_INSTANT1("webrtc", "VCMEncodedFrameCallback::Encoded",
+                        "timestamp", encoded_image.Timestamp());
++
++  RTC_LOG(LS_INFO) << "FRAMETRACE stage=encoded rtp_timestamp="
++                   << encoded_image.Timestamp()
++                   << " size_bytes=" << encoded_image.size()
++                   << " log_time_ms=" << clock_->TimeInMilliseconds()
++                   << " utc_ms=" << rtc::TimeUTCMillis();
++
+   const size_t spatial_idx = encoded_image.SpatialIndex().value_or(0);
+   EncodedImage image_copy(encoded_image);
+ 

@@ -1,0 +1,462 @@
+From 60e490009ede56ae50021dc84611d0c2eebbd66b Mon Sep 17 00:00:00 2001
+From: Kaito Sekiya <kaitosekiya@outlook.com>
+Date: Wed, 2 Dec 2026 09:23:57 -0600
+Subject: [PATCH 4/4] Restore selectable GCC
+
+AlphaRTC did not make GCC optional, it removed it: OnTransportPacketsFeedback
+returns an empty update, so the sender does no congestion control at all. The
+stock implementation is still in the tree and byte-identical to upstream, only
+its header was moved. Restore it and select with a congestion_control config
+key, defaulting to AlphaRTC's existing behaviour.
+---
+ api/alphacc_config.cc                         |  12 ++
+ api/alphacc_config.h                          |   4 +
+ api/transport/BUILD.gn                        |  14 +-
+ api/transport/alpha_cc_factory.cc             |  24 ++-
+ .../alpha_cc/alpha_cc_network_control.cc      |  36 ++---
+ .../alpha_cc/alpha_cc_network_control.h       |  18 +--
+ .../goog_cc/goog_cc_network_control.h         | 146 ++++++++++++++++++
+ 7 files changed, 224 insertions(+), 30 deletions(-)
+ create mode 100644 modules/congestion_controller/goog_cc/goog_cc_network_control.h
+
+diff --git a/api/alphacc_config.cc b/api/alphacc_config.cc
+index 07d91a8..749a1c7 100644
+--- a/api/alphacc_config.cc
++++ b/api/alphacc_config.cc
+@@ -68,6 +68,18 @@ bool ParseAlphaCCConfig(const std::string& file_path) {
+   RETURN_ON_FAIL(
+       GetInt(top, "bwe_feedback_duration", &config->bwe_feedback_duration_ms));
+ 
++  std::string congestion_control;
++  if (GetString(top, "congestion_control", &congestion_control)) {
++    if (congestion_control == "gcc") {
++      config->congestion_control = AlphaCCConfig::CongestionControlOption::kGcc;
++    } else if (congestion_control == "explicit") {
++      config->congestion_control =
++          AlphaCCConfig::CongestionControlOption::kExplicit;
++    } else {
++      return false;
++    }
++  }
++
+   if (GetValue(top, "onnx", &second)) {
+     GetString(second, "onnx_model_path", &config->onnx_model_path);
+     second.clear();
+diff --git a/api/alphacc_config.h b/api/alphacc_config.h
+index 331be20..23f1e39 100644
+--- a/api/alphacc_config.h
++++ b/api/alphacc_config.h
+@@ -44,6 +44,10 @@ struct AlphaCCConfig {
+   int bwe_feedback_duration_ms = 0;
+   std::string onnx_model_path;
+ 
++  // kExplicit takes the rate from the receiver's estimator; kGcc ignores it
++  enum class CongestionControlOption { kExplicit, kGcc } congestion_control =
++      CongestionControlOption::kExplicit;
++
+   enum class VideoSourceOption {
+     kVideoDisabled,
+     kWebcam,
+diff --git a/api/transport/BUILD.gn b/api/transport/BUILD.gn
+index 8d78039..0f81e09 100644
+--- a/api/transport/BUILD.gn
++++ b/api/transport/BUILD.gn
+@@ -86,9 +86,20 @@ rtc_source_set("datagram_transport_interface") {
+   ]
+ }
+ 
++# goog_cc's test targets still want this target's upstream name. Never built,
++# but gn resolves the whole graph.
++group("goog_cc") {
++  public_deps = [ ":alpha_cc" ]
++}
++
+ # Revision for enabling AlphaCC and disabling GCC
+ rtc_static_library("alpha_cc") {
+   visibility = [ "*" ]
++
++  # goog_cc reaches rtc_json via AlphaRTC's own alphacc_config, in
++  # libjingle_peerconnection_api. Not a rule this research build needs.
++  allow_poison = [ "rtc_json" ]
++
+   sources = [
+     "alpha_cc_factory.cc",
+     "alpha_cc_factory.h",
+@@ -98,9 +109,10 @@ rtc_static_library("alpha_cc") {
+     ":webrtc_key_value_config",
+     "..:network_state_predictor_api",
+     "../../modules/congestion_controller/alpha_cc",
++    "../../modules/congestion_controller/goog_cc",
+     "//third_party/abseil-cpp/absl/memory",
+-    # "../../modules/congestion_controller/goog_cc",
+     "../../rtc_base:deprecation",
++    "../../rtc_base:logging",
+   ]
+ }
+ 
+diff --git a/api/transport/alpha_cc_factory.cc b/api/transport/alpha_cc_factory.cc
+index 68e4e86..bb77704 100644
+--- a/api/transport/alpha_cc_factory.cc
++++ b/api/transport/alpha_cc_factory.cc
+@@ -13,7 +13,9 @@
+ #include <memory>
+ #include <utility>
+ #include "absl/memory/memory.h"
++#include "api/alphacc_config.h"
+ #include "modules/congestion_controller/alpha_cc/alpha_cc_network_control.h"
++#include "modules/congestion_controller/goog_cc/goog_cc_network_control.h"
+ #include "rtc_base/logging.h"
+ 
+ namespace webrtc {
+@@ -48,8 +50,26 @@ GoogCcNetworkControllerFactory::Create(NetworkControllerConfig config) {
+         factory_config_.network_state_predictor_factory
+             ->CreateNetworkStatePredictor();
+   }
+-  return std::make_unique<GoogCcNetworkController>(config,
+-                                                   std::move(goog_cc_config));
++
++  // AlphaRTC's controller only forwards the receiver's rate, which the explicit
++  // rate columns need but (a) and (c) do not
++  const AlphaCCConfig* alphacc_config = GetAlphaCCConfig();
++  if (alphacc_config && alphacc_config->congestion_control ==
++                            AlphaCCConfig::CongestionControlOption::kGcc) {
++    RTC_LOG(LS_INFO) << "Congestion control: WebRTC GoogCc";
++    return std::make_unique<GoogCcNetworkController>(
++        config, std::move(goog_cc_config));
++  }
++
++  RTC_LOG(LS_INFO) << "Congestion control: explicit rate (receiver's estimator)";
++  AlphaCcConfig alpha_cc_config;
++  alpha_cc_config.feedback_only = goog_cc_config.feedback_only;
++  alpha_cc_config.network_state_estimator =
++      std::move(goog_cc_config.network_state_estimator);
++  alpha_cc_config.network_state_predictor =
++      std::move(goog_cc_config.network_state_predictor);
++  return std::make_unique<AlphaCcNetworkController>(
++      config, std::move(alpha_cc_config));
+ }
+ 
+ TimeDelta GoogCcNetworkControllerFactory::GetProcessInterval() const {
+diff --git a/modules/congestion_controller/alpha_cc/alpha_cc_network_control.cc b/modules/congestion_controller/alpha_cc/alpha_cc_network_control.cc
+index 3754e87..a8a713c 100644
+--- a/modules/congestion_controller/alpha_cc/alpha_cc_network_control.cc
++++ b/modules/congestion_controller/alpha_cc/alpha_cc_network_control.cc
+@@ -40,8 +40,8 @@ bool IsNotDisabled(const WebRtcKeyValueConfig* config, absl::string_view key) {
+ }
+ }  // namespace
+ 
+-GoogCcNetworkController::GoogCcNetworkController(NetworkControllerConfig config,
+-                                                 GoogCcConfig alpha_cc_config)
++AlphaCcNetworkController::AlphaCcNetworkController(NetworkControllerConfig config,
++                                                 AlphaCcConfig alpha_cc_config)
+     : key_value_config_(config.key_value_config ? config.key_value_config
+                                                 : &trial_based_config_),
+       safe_reset_on_route_change_("Enabled"),
+@@ -60,55 +60,55 @@ GoogCcNetworkController::GoogCcNetworkController(NetworkControllerConfig config,
+       key_value_config_->Lookup("WebRTC-Bwe-SafeResetOnRouteChange"));
+ }
+ 
+-GoogCcNetworkController::~GoogCcNetworkController() {}
++AlphaCcNetworkController::~AlphaCcNetworkController() {}
+ 
+-NetworkControlUpdate GoogCcNetworkController::OnNetworkAvailability(
++NetworkControlUpdate AlphaCcNetworkController::OnNetworkAvailability(
+     NetworkAvailability msg) {
+   return NetworkControlUpdate();
+ }
+ 
+-NetworkControlUpdate GoogCcNetworkController::OnNetworkRouteChange(
++NetworkControlUpdate AlphaCcNetworkController::OnNetworkRouteChange(
+     NetworkRouteChange msg) {
+   return NetworkControlUpdate();
+ }
+ 
+-NetworkControlUpdate GoogCcNetworkController::OnProcessInterval(
++NetworkControlUpdate AlphaCcNetworkController::OnProcessInterval(
+     ProcessInterval msg) {
+   return NetworkControlUpdate();
+ }
+ 
+-NetworkControlUpdate GoogCcNetworkController::OnRemoteBitrateReport(
++NetworkControlUpdate AlphaCcNetworkController::OnRemoteBitrateReport(
+     RemoteBitrateReport msg) {
+   return NetworkControlUpdate();
+ }
+ 
+-NetworkControlUpdate GoogCcNetworkController::OnRoundTripTimeUpdate(
++NetworkControlUpdate AlphaCcNetworkController::OnRoundTripTimeUpdate(
+     RoundTripTimeUpdate msg) {
+   return NetworkControlUpdate();
+ }
+ 
+-NetworkControlUpdate GoogCcNetworkController::OnSentPacket(
++NetworkControlUpdate AlphaCcNetworkController::OnSentPacket(
+     SentPacket sent_packet) {
+   return NetworkControlUpdate();
+ }
+ 
+-NetworkControlUpdate GoogCcNetworkController::OnStreamsConfig(
++NetworkControlUpdate AlphaCcNetworkController::OnStreamsConfig(
+     StreamsConfig msg) {
+   return GetDefaultState(msg.at_time);
+ }
+ 
+-NetworkControlUpdate GoogCcNetworkController::OnReceivedPacket(
++NetworkControlUpdate AlphaCcNetworkController::OnReceivedPacket(
+     ReceivedPacket received_packet) {
+   return NetworkControlUpdate();
+ }
+ 
+ // Make this alive since this might be used to tune the birate.
+-NetworkControlUpdate GoogCcNetworkController::OnTargetRateConstraints(
++NetworkControlUpdate AlphaCcNetworkController::OnTargetRateConstraints(
+     TargetRateConstraints constraints) {
+   return NetworkControlUpdate();
+ }
+ 
+-NetworkControlUpdate GoogCcNetworkController::GetDefaultState(
++NetworkControlUpdate AlphaCcNetworkController::GetDefaultState(
+     Timestamp at_time) {
+   //*-----Set target_rate-----*//
+   constexpr int32_t default_bitrate_bps = 300000;  // default: 300000 bps = 300 kbps
+@@ -158,7 +158,7 @@ NetworkControlUpdate GoogCcNetworkController::GetDefaultState(
+   return update;
+ }
+ 
+-NetworkControlUpdate GoogCcNetworkController::OnReceiveBwe(BweMessage bwe) {
++NetworkControlUpdate AlphaCcNetworkController::OnReceiveBwe(BweMessage bwe) {
+   int32_t default_bitrate_bps = static_cast<int32_t>(bwe.target_rate);  // default: 300000 bps = 300 kbps
+   DataRate bandwidth = DataRate::BitsPerSec(default_bitrate_bps);
+   TimeDelta rtt = TimeDelta::Millis(last_estimated_rtt_ms_);
+@@ -193,7 +193,7 @@ NetworkControlUpdate GoogCcNetworkController::OnReceiveBwe(BweMessage bwe) {
+   return update;
+ }
+ 
+-void GoogCcNetworkController::ClampConstraints() {
++void AlphaCcNetworkController::ClampConstraints() {
+   // TODO(holmer): We should make sure the default bitrates are set to 10 kbps,
+   // and that we don't try to set the min bitrate to 0 from any applications.
+   // The congestion controller should allow a min bitrate of 0.
+@@ -211,17 +211,17 @@ void GoogCcNetworkController::ClampConstraints() {
+   }
+ }
+ 
+-NetworkControlUpdate GoogCcNetworkController::OnTransportLossReport(
++NetworkControlUpdate AlphaCcNetworkController::OnTransportLossReport(
+     TransportLossReport msg) {
+   return NetworkControlUpdate();
+ }
+ 
+-NetworkControlUpdate GoogCcNetworkController::OnTransportPacketsFeedback(
++NetworkControlUpdate AlphaCcNetworkController::OnTransportPacketsFeedback(
+     TransportPacketsFeedback report) {
+   return NetworkControlUpdate();
+ }
+ 
+-NetworkControlUpdate GoogCcNetworkController::OnNetworkStateEstimate(
++NetworkControlUpdate AlphaCcNetworkController::OnNetworkStateEstimate(
+     NetworkStateEstimate msg) {
+   return NetworkControlUpdate();
+ }
+diff --git a/modules/congestion_controller/alpha_cc/alpha_cc_network_control.h b/modules/congestion_controller/alpha_cc/alpha_cc_network_control.h
+index e9faeb4..ebba4a9 100644
+--- a/modules/congestion_controller/alpha_cc/alpha_cc_network_control.h
++++ b/modules/congestion_controller/alpha_cc/alpha_cc_network_control.h
+@@ -8,8 +8,8 @@
+  *  be found in the AUTHORS file in the root of the source tree.
+  */
+ 
+-#ifndef MODULES_CONGESTION_CONTROLLER_GOOG_CC_GOOG_CC_NETWORK_CONTROL_H_
+-#define MODULES_CONGESTION_CONTROLLER_GOOG_CC_GOOG_CC_NETWORK_CONTROL_H_
++#ifndef MODULES_CONGESTION_CONTROLLER_ALPHA_CC_ALPHA_CC_NETWORK_CONTROL_H_
++#define MODULES_CONGESTION_CONTROLLER_ALPHA_CC_ALPHA_CC_NETWORK_CONTROL_H_
+ 
+ #include <stdint.h>
+ 
+@@ -26,17 +26,17 @@
+ #include "rtc_base/experiments/field_trial_parser.h"
+ 
+ namespace webrtc {
+-struct GoogCcConfig {
++struct AlphaCcConfig {
+   std::unique_ptr<NetworkStateEstimator> network_state_estimator = nullptr;
+   std::unique_ptr<NetworkStatePredictor> network_state_predictor = nullptr;
+   bool feedback_only = false;
+ };
+ 
+-class GoogCcNetworkController : public NetworkControllerInterface {
++class AlphaCcNetworkController : public NetworkControllerInterface {
+  public:
+-  GoogCcNetworkController(NetworkControllerConfig config,
+-                          GoogCcConfig alpha_cc_config);
+-  ~GoogCcNetworkController() override;
++  AlphaCcNetworkController(NetworkControllerConfig config,
++                          AlphaCcConfig alpha_cc_config);
++  ~AlphaCcNetworkController() override;
+ 
+   // NetworkControllerInterface
+   NetworkControlUpdate OnNetworkAvailability(NetworkAvailability msg) override;
+@@ -98,9 +98,9 @@ class GoogCcNetworkController : public NetworkControllerInterface {
+ 
+   absl::optional<DataSize> current_data_window_;
+ 
+-  RTC_DISALLOW_IMPLICIT_CONSTRUCTORS(GoogCcNetworkController);
++  RTC_DISALLOW_IMPLICIT_CONSTRUCTORS(AlphaCcNetworkController);
+ };
+ 
+ }  // namespace webrtc
+ 
+-#endif  // MODULES_CONGESTION_CONTROLLER_GOOG_CC_GOOG_CC_NETWORK_CONTROL_H_
++#endif  // MODULES_CONGESTION_CONTROLLER_ALPHA_CC_ALPHA_CC_NETWORK_CONTROL_H_
+diff --git a/modules/congestion_controller/goog_cc/goog_cc_network_control.h b/modules/congestion_controller/goog_cc/goog_cc_network_control.h
+new file mode 100644
+index 0000000..1e4dcf6
+--- /dev/null
++++ b/modules/congestion_controller/goog_cc/goog_cc_network_control.h
+@@ -0,0 +1,146 @@
++/*
++ *  Copyright (c) 2018 The WebRTC project authors. All Rights Reserved.
++ *
++ *  Use of this source code is governed by a BSD-style license
++ *  that can be found in the LICENSE file in the root of the source
++ *  tree. An additional intellectual property rights grant can be found
++ *  in the file PATENTS.  All contributing project authors may
++ *  be found in the AUTHORS file in the root of the source tree.
++ */
++
++#ifndef MODULES_CONGESTION_CONTROLLER_GOOG_CC_GOOG_CC_NETWORK_CONTROL_H_
++#define MODULES_CONGESTION_CONTROLLER_GOOG_CC_GOOG_CC_NETWORK_CONTROL_H_
++
++#include <stdint.h>
++
++#include <deque>
++#include <memory>
++#include <vector>
++
++#include "absl/types/optional.h"
++#include "api/network_state_predictor.h"
++#include "api/rtc_event_log/rtc_event_log.h"
++#include "api/transport/field_trial_based_config.h"
++#include "api/transport/network_control.h"
++#include "api/transport/network_types.h"
++#include "api/transport/webrtc_key_value_config.h"
++#include "api/units/data_rate.h"
++#include "api/units/data_size.h"
++#include "api/units/timestamp.h"
++#include "modules/congestion_controller/goog_cc/acknowledged_bitrate_estimator_interface.h"
++#include "modules/congestion_controller/goog_cc/alr_detector.h"
++#include "modules/congestion_controller/goog_cc/congestion_window_pushback_controller.h"
++#include "modules/congestion_controller/goog_cc/delay_based_bwe.h"
++#include "modules/congestion_controller/goog_cc/probe_controller.h"
++#include "modules/congestion_controller/goog_cc/send_side_bandwidth_estimation.h"
++#include "rtc_base/constructor_magic.h"
++#include "rtc_base/experiments/field_trial_parser.h"
++#include "rtc_base/experiments/rate_control_settings.h"
++
++namespace webrtc {
++struct GoogCcConfig {
++  std::unique_ptr<NetworkStateEstimator> network_state_estimator = nullptr;
++  std::unique_ptr<NetworkStatePredictor> network_state_predictor = nullptr;
++  bool feedback_only = false;
++};
++
++class GoogCcNetworkController : public NetworkControllerInterface {
++ public:
++  GoogCcNetworkController(NetworkControllerConfig config,
++                          GoogCcConfig goog_cc_config);
++  ~GoogCcNetworkController() override;
++
++  // NetworkControllerInterface
++  NetworkControlUpdate OnNetworkAvailability(NetworkAvailability msg) override;
++  NetworkControlUpdate OnNetworkRouteChange(NetworkRouteChange msg) override;
++  NetworkControlUpdate OnProcessInterval(ProcessInterval msg) override;
++  NetworkControlUpdate OnRemoteBitrateReport(RemoteBitrateReport msg) override;
++  NetworkControlUpdate OnRoundTripTimeUpdate(RoundTripTimeUpdate msg) override;
++  NetworkControlUpdate OnSentPacket(SentPacket msg) override;
++  NetworkControlUpdate OnReceivedPacket(ReceivedPacket msg) override;
++  NetworkControlUpdate OnStreamsConfig(StreamsConfig msg) override;
++  NetworkControlUpdate OnTargetRateConstraints(
++      TargetRateConstraints msg) override;
++  NetworkControlUpdate OnTransportLossReport(TransportLossReport msg) override;
++  NetworkControlUpdate OnTransportPacketsFeedback(
++      TransportPacketsFeedback msg) override;
++  NetworkControlUpdate OnNetworkStateEstimate(
++      NetworkStateEstimate msg) override;
++
++  NetworkControlUpdate GetNetworkState(Timestamp at_time) const;
++
++ private:
++  friend class GoogCcStatePrinter;
++  std::vector<ProbeClusterConfig> ResetConstraints(
++      TargetRateConstraints new_constraints);
++  void ClampConstraints();
++  void MaybeTriggerOnNetworkChanged(NetworkControlUpdate* update,
++                                    Timestamp at_time);
++  void UpdateCongestionWindowSize();
++  PacerConfig GetPacingRates(Timestamp at_time) const;
++  const FieldTrialBasedConfig trial_based_config_;
++
++  const WebRtcKeyValueConfig* const key_value_config_;
++  RtcEventLog* const event_log_;
++  const bool packet_feedback_only_;
++  FieldTrialFlag safe_reset_on_route_change_;
++  FieldTrialFlag safe_reset_acknowledged_rate_;
++  const bool use_min_allocatable_as_lower_bound_;
++  const bool ignore_probes_lower_than_network_estimate_;
++  const bool limit_probes_lower_than_throughput_estimate_;
++  const RateControlSettings rate_control_settings_;
++  const bool loss_based_stable_rate_;
++
++  const std::unique_ptr<ProbeController> probe_controller_;
++  const std::unique_ptr<CongestionWindowPushbackController>
++      congestion_window_pushback_controller_;
++
++  std::unique_ptr<SendSideBandwidthEstimation> bandwidth_estimation_;
++  std::unique_ptr<AlrDetector> alr_detector_;
++  std::unique_ptr<ProbeBitrateEstimator> probe_bitrate_estimator_;
++  std::unique_ptr<NetworkStateEstimator> network_estimator_;
++  std::unique_ptr<NetworkStatePredictor> network_state_predictor_;
++  std::unique_ptr<DelayBasedBwe> delay_based_bwe_;
++  std::unique_ptr<AcknowledgedBitrateEstimatorInterface>
++      acknowledged_bitrate_estimator_;
++
++  absl::optional<NetworkControllerConfig> initial_config_;
++
++  DataRate min_target_rate_ = DataRate::Zero();
++  DataRate min_data_rate_ = DataRate::Zero();
++  DataRate max_data_rate_ = DataRate::PlusInfinity();
++  absl::optional<DataRate> starting_rate_;
++
++  bool first_packet_sent_ = false;
++
++  absl::optional<NetworkStateEstimate> estimate_;
++
++  Timestamp next_loss_update_ = Timestamp::MinusInfinity();
++  int lost_packets_since_last_loss_update_ = 0;
++  int expected_packets_since_last_loss_update_ = 0;
++
++  std::deque<int64_t> feedback_max_rtts_;
++
++  DataRate last_loss_based_target_rate_;
++  DataRate last_pushback_target_rate_;
++  DataRate last_stable_target_rate_;
++
++  absl::optional<uint8_t> last_estimated_fraction_loss_ = 0;
++  TimeDelta last_estimated_round_trip_time_ = TimeDelta::PlusInfinity();
++  Timestamp last_packet_received_time_ = Timestamp::MinusInfinity();
++
++  double pacing_factor_;
++  DataRate min_total_allocated_bitrate_;
++  DataRate max_padding_rate_;
++  DataRate max_total_allocated_bitrate_;
++
++  bool previously_in_alr_ = false;
++
++  absl::optional<DataSize> current_data_window_;
++
++  RTC_DISALLOW_IMPLICIT_CONSTRUCTORS(GoogCcNetworkController);
++};
++
++}  // namespace webrtc
++
++#endif  // MODULES_CONGESTION_CONTROLLER_GOOG_CC_GOOG_CC_NETWORK_CONTROL_H_

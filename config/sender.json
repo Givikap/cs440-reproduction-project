@@ -20,7 +20,8 @@
       "file_path": "video_in.yuv",
       "width": 1280,
       "height": 720,
-      "fps": 60
+      "fps": 60,
+      "max_bitrate_bps": 20000000
     },
     "video_disabled": { "enabled": false }
   },
