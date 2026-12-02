@@ -1,0 +1,54 @@
+From ff881ef55203f1f19963eb777de22e6d6895dc4f Mon Sep 17 00:00:00 2001
+From: Robert Hayek <hayekr2@gmail.com>
+Date: Tue, 1 Dec 2026 21:53:17 -0600
+Subject: [PATCH 4/6] Upload dockerfile to generate mahimahi image.
+
+---
+ docker/Dockerfile | 38 ++++++++++++++++++++++++++++++++++++++
+ 1 file changed, 38 insertions(+)
+ create mode 100644 docker/Dockerfile
+
+diff --git a/docker/Dockerfile b/docker/Dockerfile
+new file mode 100644
+index 0000000..4f63603
+--- /dev/null
++++ b/docker/Dockerfile
+@@ -0,0 +1,38 @@
++FROM ubuntu:24.04
++
++ARG DEBIAN_FRONTEND=noninteractive
++
++# Install dependencies
++RUN \
++    apt-get update && \
++    apt-get upgrade -y && \
++    apt-get install -y --no-install-recommends \
++        build-essential \
++        make \
++        autoconf \
++        libtool \
++        iproute2 \
++        iptables \
++        dnsmasq \
++        apache2 \
++        apache2-dev \
++        protobuf-compiler \
++        libprotobuf-dev \
++        pkg-config \
++        libssl-dev \
++        ssl-cert \
++        libxcb-present-dev \
++        libpangomm-2.48-dev \
++        gnuplot && \
++    rm -rf /var/lib/apt/lists/*
++
++WORKDIR /mahimahi
++
++# Copy files over
++COPY . .
++
++RUN \
++    ./autogen.sh && \
++    ./configure && \
++    make -j$(nproc) && \
++    make install

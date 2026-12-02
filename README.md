@@ -21,17 +21,17 @@ Our setup streams WebRTC video (AlphaRTC) through an emulated 10 Mbps rate-limit
 ## Setup
 ```bash
 git clone git@github.com:Givikap/cs440-reproduction-project.git reproduction-project
-git clone git@github.com:hayekr/mahimahi.git --branch per-flow-round-robin mahimahi
-cd mahimahi
-docker build -f docker/Dockerfile -t mahimahi-rr . --platform linux/amd64
-cd ../reproduction-project
+cd reproduction-project
 
 uv sync
 uv run pre-commit install
 docker/build.sh
 ```
-`docker/build.sh` is the only command you need: it builds AlphaRTC from source
-with our patches if that has not been done, then builds `qldl-alphartc` on top.
+`docker/build.sh` is the only command you need: it builds Mahimahi and AlphaRTC
+from source with our patches, then builds `qldl-alphartc` on top. Both are built
+from pinned upstream commits plus the patches in `docker/mahimahi/patches/` and
+`docker/alphartc/patches/`, so nothing depends on a fork being cloned by hand.
+Mahimahi takes about 30 s.
 
 The AlphaRTC build is the expensive part -- a ~25 GB git-ignored checkout in `alphartc/`
 and about 15 minutes on a 24-core machine, nearly all of it `gclient sync`

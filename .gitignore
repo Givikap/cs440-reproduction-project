@@ -9,5 +9,6 @@ __pycache__/
 /media/
 /artifacts/
 
-# AlphaRTC source, built by docker/alphartc/build.sh
+# Source checkouts, built by the matching docker/*/build.sh
 /alphartc/
+/mahimahi/

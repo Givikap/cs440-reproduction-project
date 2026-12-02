@@ -5,12 +5,13 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 
-# With --all, also remove the images and the AlphaRTC source checkout, which
-# cost ~15 min to rebuild. mahimahi-rr is left alone: nothing here rebuilds it
+# With --all, also remove every image our builds make or pull and both source
+# checkouts, so the next docker/build.sh starts from nothing (~15 min)
 if [[ "${1:-}" == "--all" ]]; then
     docker compose down --remove-orphans --rmi all
-    docker image rm alphartc:latest alphartc-compile:latest 2>/dev/null || true
-    rm -rf ../alphartc
+    docker image rm -f $(docker image ls -q 'alphartc*') mahimahi-rr:latest \
+        ubuntu:18.04 ubuntu:24.04 >/dev/null 2>&1 || true
+    rm -rf ../alphartc ../mahimahi
 else
     docker compose down --remove-orphans
 fi
