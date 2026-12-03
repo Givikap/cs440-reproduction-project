@@ -5,8 +5,8 @@ from pathlib import Path
 
 def main():
     run = sys.argv[1]
-    width, height, fps, seconds, close_gap = map(int, sys.argv[2:7])
-    congestion_control = sys.argv[7]
+    width, height, fps, seconds, close_gap, feedback_ms = map(int, sys.argv[2:8])
+    congestion_control = sys.argv[8]
 
     root = Path(__file__).resolve().parent.parent
 
@@ -19,6 +19,7 @@ def main():
         config = json.loads((root / "config" / f"{side}.json").read_text())
 
         config["serverless_connection"]["autoclose"] = autoclose[side]
+        config["bwe_feedback_duration"] = feedback_ms
         if side == "sender":
             config["congestion_control"] = congestion_control
 

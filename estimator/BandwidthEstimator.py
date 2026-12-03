@@ -1,16 +1,21 @@
 import os
 
 try:
+    from directabc import DirectABCEstimator
     from gcc import GCCEstimator
 except ImportError:
+    from estimator.directabc import DirectABCEstimator
     from estimator.gcc import GCCEstimator
+
+ESTIMATORS = {"gcc": GCCEstimator, "directabc": DirectABCEstimator}
 
 
 class Estimator:
     def __init__(self):
         self.algo = os.environ.get("BWE_ALGO", "gcc").lower()
         self.fixed_bps = int(os.environ.get("BWE_FIXED_BPS", "1000000"))
-        self.gcc = GCCEstimator() if self.algo == "gcc" else None
+        estimator = ESTIMATORS.get(self.algo)
+        self.estimator = estimator() if estimator else None
 
     def report_states(self, stats: dict):
         """
@@ -26,10 +31,10 @@ class Estimator:
             "payload_size": uint
         }
         """
-        if self.gcc is not None:
-            self.gcc.report_states(stats)
+        if self.estimator is not None:
+            self.estimator.report_states(stats)
 
     def get_estimated_bandwidth(self) -> int:
-        if self.gcc is not None:
-            return int(self.gcc.get_estimated_bandwidth())
+        if self.estimator is not None:
+            return int(self.estimator.get_estimated_bandwidth())
         return self.fixed_bps

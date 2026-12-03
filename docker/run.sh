@@ -20,6 +20,8 @@ cc=explicit
 url=""
 
 shaper_queue_bytes=100000
+# The receiver's listening port in config/receiver.json, which is how the shaper finds the video
+cross_port=5201
 policer_bucket_bytes=1500000
 # Any link that must not be the bottleneck (~1 Gbps behind the paper's policer)
 unlimited_mbps=1000
@@ -116,10 +118,20 @@ write_trace() {
         echo $(((i * 12 + $1 - 1) / $1))
     done > "../artifacts/data/$run/$2"
 }
+bwe_algo=gcc
+feedback_ms=200
 # Only the shaper enforces the rate with the trace; the policer uses its buckets
 if [[ "$limiter" == "policer" ]]; then
     write_trace "$unlimited_mbps" uplink.trace
     queue_args="--uplink-queue=policer --uplink-queue-args=rate=$((limit * 1000)),bytes=$policer_bucket_bytes"
+elif [[ "$cc" == "explicit" ]]; then
+    # DirectABC: the shaper also writes the video's rate every 20 ms, which the
+    # receiver's estimator feeds back as often
+    shaper_mbps="${limit:-$unlimited_mbps}"
+    write_trace "$shaper_mbps" uplink.trace
+    queue_args="--uplink-queue=roundrobin --uplink-queue-args=bytes=$shaper_queue_bytes,rate=$((shaper_mbps * 1000)),cross_port=$cross_port"
+    bwe_algo=directabc
+    feedback_ms=20
 else
     write_trace "${limit:-$unlimited_mbps}" uplink.trace
     queue_args="${limit:+--uplink-queue=roundrobin --uplink-queue-args=bytes=$shaper_queue_bytes}"
@@ -127,11 +139,11 @@ fi
 # Only RTCP feedback goes back to the sender, so this rate never binds
 write_trace "$unlimited_mbps" downlink.trace
 
-uv run python make_configs.py "$run" "$width" "$height" "$fps" "$seconds" "$close_gap" "$cc"
+uv run python make_configs.py "$run" "$width" "$height" "$fps" "$seconds" "$close_gap" "$feedback_ms" "$cc"
 
 # Remove containers on exit, even after an error or Ctrl-C
 trap 'docker compose down --remove-orphans >/dev/null 2>&1 || true' EXIT
-RUN="$run" QUEUE_ARGS="$queue_args" docker compose up -d
+RUN="$run" QUEUE_ARGS="$queue_args" BWE_ALGO="$bwe_algo" docker compose up -d
 
 # The receiver closes first (shorter autoclose); AlphaRTC can hang if its peer closed first
 docker compose wait receiver >/dev/null

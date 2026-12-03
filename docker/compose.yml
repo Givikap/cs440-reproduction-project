@@ -10,7 +10,7 @@ x-alphartc: &alphartc
   environment:
     PYTHONPATH: /estimator
     BWE_FIXED_BPS: "8000000"
-    BWE_ALGO: "gcc"
+    BWE_ALGO: ${BWE_ALGO:-gcc}
   volumes:
     - ../estimator:/estimator:ro
     - ../media:/media:ro
