@@ -7,7 +7,7 @@ set -euo pipefail
 cd "$(dirname "$0")"
 
 usage() {
-    echo "Usage: docker/run.sh <youtube-url> [--resolution 144p|240p|360p|480p|720p|1080p|1440p|2160p] [--fps 24|25|30|48|50|60] [--seconds N] [--limit MBPS] [--cc gcc|directabc] [--limiter shaper|policer]" >&2
+    echo "Usage: docker/run.sh <youtube-url> [--resolution 144p|240p|360p|480p|720p|1080p|1440p|2160p] [--fps 24|25|30|48|50|60] [--seconds N] [--limit MBPS] [--cc gcc|directabc|qldl] [--limiter shaper|policer] [--bk FRACTION]" >&2
     exit 1
 }
 
@@ -17,6 +17,9 @@ seconds=10
 limit=""
 limiter=shaper
 cc=directabc
+# QLDL's bucket threshold, which the paper leaves open, as a share of the
+# bucket. 0.4 came out best in our sweep, see docker/mahimahi/README.md
+bk=0.4
 url=""
 
 shaper_queue_bytes=100000
@@ -39,6 +42,7 @@ while [[ $# -gt 0 ]]; do
         --limit) limit="${2:-}"; [[ -n "$limit" ]] || usage; shift 2 ;;
         --cc) cc="${2:-}"; shift 2 || usage ;;
         --limiter) limiter="${2:-}"; shift 2 || usage ;;
+        --bk) bk="${2:-}"; shift 2 || usage ;;
         -*) usage ;;
         *) url="$1"; shift ;;
     esac
@@ -48,7 +52,7 @@ if [[ -z "$url" || ! "$fps" =~ ^(24|25|30|48|50|60)$ || ! "$seconds" =~ ^[0-9]+$
     usage
 fi
 
-if [[ ! "$limiter" =~ ^(shaper|policer)$ || ! "$cc" =~ ^(gcc|directabc)$ ]]; then
+if [[ ! "$limiter" =~ ^(shaper|policer)$ || ! "$cc" =~ ^(gcc|directabc|qldl)$ ]]; then
     usage
 fi
 
@@ -104,7 +108,9 @@ if [[ ! -f "$wav" ]]; then
 fi
 
 # Each run gets its own folder
-run="$(date +%Y-%m-%d_%H-%M-%S)_${id}_${resolution}_${fps}fps_${seconds}s${limit:+_${limit}mbps}_${cc}_${limiter}"
+bk_tag=""
+[[ "$cc" == "qldl" ]] && bk_tag="_bk$(awk -v b="$bk" 'BEGIN{printf "%.0f", b * 100}')"
+run="$(date +%Y-%m-%d_%H-%M-%S)_${id}_${resolution}_${fps}fps_${seconds}s${limit:+_${limit}mbps}${bk_tag}_${cc}_${limiter}"
 
 mkdir -p "../artifacts/data/$run"
 
@@ -124,6 +130,13 @@ feedback_ms=200
 if [[ "$limiter" == "policer" ]]; then
     write_trace "$unlimited_mbps" uplink.trace
     queue_args="--uplink-queue=policer --uplink-queue-args=rate=$((limit * 1000)),bytes=$policer_bucket_bytes"
+    # QLDL: the policer also reports its rate and bucket level, rarely, and the
+    # estimator carries the bucket forward itself in between
+    if [[ "$cc" == "qldl" ]]; then
+        queue_args="$queue_args,cross_port=$cross_port"
+        bwe_algo=qldl
+        feedback_ms=20
+    fi
 elif [[ "$cc" == "directabc" ]]; then
     # DirectABC: the shaper also writes the video's rate every 20 ms, which the
     # receiver's estimator feeds back as often
@@ -147,7 +160,8 @@ uv run python make_configs.py "$run" "$width" "$height" "$fps" "$seconds" "$clos
 
 # Remove containers on exit, even after an error or Ctrl-C
 trap 'docker compose down --remove-orphans >/dev/null 2>&1 || true' EXIT
-RUN="$run" QUEUE_ARGS="$queue_args" BWE_ALGO="$bwe_algo" docker compose up -d
+RUN="$run" QUEUE_ARGS="$queue_args" BWE_ALGO="$bwe_algo" QLDL_BK_FRACTION="$bk" \
+    docker compose up -d
 
 # The receiver closes first (shorter autoclose); AlphaRTC can hang if its peer closed first
 docker compose wait receiver >/dev/null

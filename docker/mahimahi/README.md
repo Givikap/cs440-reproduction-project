@@ -78,6 +78,47 @@ Put it behind a link fast enough not to be the bottleneck — `run.sh` uses
 `queue` caps admitted packets waiting for the link. It is a safety valve: if it
 ever fills, the link behind the policer is too slow.
 
+### QLDL
+
+```
+mm-link --uplink-queue=policer \
+        --uplink-queue-args=rate=10000,bytes=1500000,cross_port=5201
+```
+
+`cross_port` turns on QLDL, the explicit-rate congestion control of Figure 4's
+(d), and names the cross traffic the same way the shaper does. The policer
+appends `utc_ms dequeue_bps tbo_bytes bucket_bytes` to `qldl.log` only when the
+bucket has moved by a fifth of its size since the last line, plus one at setup
+carrying the full bucket, which is a handful of updates a minute rather than
+DirectABC's 20 ms tick. The rate is the tokens the policer actually granted
+the flow over the interval.
+
+It reports the busiest non-cross flow's own bucket, not the sum over all of
+them: WebRTC brings up signalling, STUN and ICE flows too, and a new bucket
+starts full, so summing invents tokens that do not exist.
+
+`estimator/qldl.py` turns that into a sending rate with paper Eq. 2, carrying
+B(t) forward itself between the policer's rare updates. Our B(t) counts bytes
+that arrived at the receiver rather than bytes the sender sent; they differ
+only in what the policer dropped, and a dropped packet never spent a token.
+
+#### Choosing B_k
+
+The paper does not give B_k, the bucket threshold the sender aims to keep.
+`--bk` sets it as a share of the bucket, and it goes into the run folder name.
+One 60 s run at `--limit 10` each:
+
+| B_k | Mbps | drop % | fps | freezes/min |
+|---|---|---|---|---|
+| 10% | 7.9 | 16.9 | 41.4 | 8.0 |
+| 20% | 8.8 | 0.8 | 58.2 | 1.0 |
+| **40%** | **8.8** | **0.3** | **58.4** | **0.0** |
+| 60% | 8.6 | 0.0 | 58.2 | 3.0 |
+
+10% is far too low to leave room for an overshoot. Above that the differences
+are small enough to be run-to-run noise, so 40% is the default on the strength
+of having no freezes while holding the throughput.
+
 ## Changing a patch
 
 Develop in the fork, then re-export:

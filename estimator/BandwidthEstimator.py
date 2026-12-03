@@ -3,11 +3,17 @@ import os
 try:
     from directabc import DirectABCEstimator
     from gcc import GCCEstimator
+    from qldl import QLDLEstimator
 except ImportError:
     from estimator.directabc import DirectABCEstimator
     from estimator.gcc import GCCEstimator
+    from estimator.qldl import QLDLEstimator
 
-ESTIMATORS = {"gcc": GCCEstimator, "directabc": DirectABCEstimator}
+ESTIMATORS = {
+    "gcc": GCCEstimator,
+    "directabc": DirectABCEstimator,
+    "qldl": QLDLEstimator,
+}
 
 
 class Estimator:

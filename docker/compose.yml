@@ -11,6 +11,7 @@ x-alphartc: &alphartc
     PYTHONPATH: /estimator
     BWE_FIXED_BPS: "8000000"
     BWE_ALGO: ${BWE_ALGO:-gcc}
+    QLDL_BK_FRACTION: ${QLDL_BK_FRACTION:-0.4}
   volumes:
     - ../estimator:/estimator:ro
     - ../media:/media:ro
