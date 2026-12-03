@@ -48,7 +48,7 @@ our build and rebuilds it if not. `--rebuild-alphartc` forces that.
 
 ## Usage
 ```bash
-docker/run.sh <youtube-url> [--resolution 144p|240p|360p|480p|720p|1080p|1440p|2160p] [--fps 24|25|30|48|50|60] [--seconds N] [--limit MBPS] [--cc gcc|explicit] [--limiter shaper|policer]
+docker/run.sh <youtube-url> [--resolution 144p|240p|360p|480p|720p|1080p|1440p|2160p] [--fps 24|25|30|48|50|60] [--seconds N] [--limit MBPS] [--cc gcc|directabc] [--limiter shaper|policer]
 ```
 Downloads the video into `media/` (once per video and resolution), converts the first N seconds
 (default 10) to raw video at the given 16:9 resolution (default 720p) and frame rate (default 60 fps) and audio (also cached), streams it, and saves everything in a new folder in `artifacts/data/`. `--limit` sets the rate to enforce, in whole Mbps; without it the link is effectively unlimited with an infinite queue.
@@ -59,24 +59,28 @@ control, which together give Figure 4's four columns:
 | Column | `--cc` | `--limiter` |
 |---|---|---|
 | (a) GCC + Shaper | `gcc` | `shaper` |
-| (b) Explicit Rate + Shaper | `explicit` | `shaper` |
+| (b) Explicit Rate + Shaper | `directabc` | `shaper` |
 | (c) GCC + Policer | `gcc` | `policer` |
-| (d) QLDL | `explicit` | `policer` |
+| (d) QLDL | `qldl` | `policer` |
 
 The shaper enforces the rate with the Mahimahi trace and buffers behind it in a 100 KB
 per-flow round-robin queue. The policer runs the trace at ~1 Gbps instead and enforces the
 rate with a 1.5 MB token bucket per flow, dropping what does not fit rather than queuing it.
-`--cc gcc` runs WebRTC's own GCC on the sender; `--cc explicit` takes the rate from the
-receiver's estimator, which is what the explicit-rate columns need. Both settings go into
-the run folder name.
+`--cc` names the congestion control algorithm and goes into the run folder name with
+`--limiter`. `gcc` runs WebRTC's own GCC on the sender. `directabc` is the explicit-rate
+baseline of column (b): every 20 ms the shaper computes the video's rate with ABC's
+control loop (paper Eq. 1) and writes it to `directabc.log`, and the receiver's estimator
+sends each one back to the sender within ~20 ms. The paper's shaper tells the sender
+directly; ours goes through the receiver's feedback, because that is the only rate
+AlphaRTC's sender takes. Without `--limit` the shaper runs at the 1 Gbps of an unlimited
+link.
 
-With the shaper, `--cc explicit` is DirectABC (b): every 20 ms the shaper computes the
-video's rate with ABC's control loop (paper Eq. 1) and writes it to `directabc.log`, and
-the receiver's estimator sends each one back to the sender within ~20 ms. The paper's
-shaper tells the sender directly; ours goes through the receiver's feedback, because
-that is the only rate AlphaRTC's sender takes. Without `--limit` the shaper runs at the
-1 Gbps of an unlimited link. (d) is not finished: with the policer, `--cc explicit`
-still runs `estimator/gcc.py`, not QLDL.
+Inside AlphaRTC the choice is only between its own GCC and taking a rate from the
+receiver, which its config calls `explicit`; which algorithm computed that rate is
+`BWE_ALGO`'s business. So `--cc directabc` sets `congestion_control: explicit` and
+`BWE_ALGO=directabc`, and `qldl` will reuse the same mechanism.
+
+Column (d) is not finished: `qldl` is not a `--cc` value yet.
 
 ```bash
 uv run python analysis/figure4.py artifacts/data/<run> [<run> ...]
