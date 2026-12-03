@@ -22,8 +22,6 @@ Each rate is appended to directabc.log in the working directory, as
 "utc_ms target_bps dequeue_bps queue_bytes", rather than sent over a socket:
 the uplink queue lives in the inner namespace, so a socket there would send
 its notifications through the very queue they describe.
-
-Co-Authored-By: Claude Opus 5 <noreply@anthropic.com>
 ---
  .../per_flow_round_robin_packet_queue.cc      | 80 ++++++++++++++++++-
  .../per_flow_round_robin_packet_queue.hh      | 15 ++++

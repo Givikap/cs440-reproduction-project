@@ -19,8 +19,6 @@ policer's rate, which is a few updates a minute.
 The dequeue rate is measured as the tokens the policer granted this flow over
 the interval, which is the rate it is actually giving it. Lines go to qldl.log
 in the working directory, as "utc_ms dequeue_bps tbo_bytes bucket_bytes".
-
-Co-Authored-By: Claude Opus 5 <noreply@anthropic.com>
 ---
  .../token_bucket_policer_packet_queue.cc      | 68 ++++++++++++++++++-
  .../token_bucket_policer_packet_queue.hh      | 17 +++++
