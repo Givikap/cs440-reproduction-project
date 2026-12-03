@@ -4,10 +4,11 @@ name: qldl-replication
 x-alphartc: &alphartc
   image: qldl-alphartc
   platform: linux/amd64
-  user: "1000:1000"
+  user: "${HOST_UID:-1000}:${HOST_GID:-1000}"
   restart: "no"
   working_dir: /artifacts/data/${RUN:-}
   environment:
+    SHELL: /bin/sh
     PYTHONPATH: /estimator
     BWE_FIXED_BPS: "8000000"
     BWE_ALGO: ${BWE_ALGO:-gcc}

@@ -158,9 +158,20 @@ alphartc_cc=explicit
 [[ "$cc" == "gcc" ]] && alphartc_cc=gcc
 uv run python make_configs.py "$run" "$width" "$height" "$fps" "$seconds" "$close_gap" "$feedback_ms" "$alphartc_cc"
 
+# Match the host UID/GID so bind-mounted run dirs are writable on multi-user Linux hosts;
+# Mahimahi refuses UID 0, so fall back to 1000 when invoked as root
+host_uid="$(id -u)"
+host_gid="$(id -g)"
+if [[ "$host_uid" -eq 0 ]]; then
+    host_uid=1000
+    host_gid=1000
+    chown 1000:1000 "../artifacts/data/$run"
+fi
+
 # Remove containers on exit, even after an error or Ctrl-C
 trap 'docker compose down --remove-orphans >/dev/null 2>&1 || true' EXIT
-RUN="$run" QUEUE_ARGS="$queue_args" BWE_ALGO="$bwe_algo" QLDL_BK_FRACTION="$bk" \
+HOST_UID="$host_uid" HOST_GID="$host_gid" \
+    RUN="$run" QUEUE_ARGS="$queue_args" BWE_ALGO="$bwe_algo" QLDL_BK_FRACTION="$bk" \
     docker compose up -d
 
 # The receiver closes first (shorter autoclose); AlphaRTC can hang if its peer closed first
