@@ -7,7 +7,7 @@ set -euo pipefail
 cd "$(dirname "$0")"
 
 usage() {
-    echo "Usage: docker/run.sh <youtube-url> [--resolution 144p|240p|360p|480p|720p|1080p|1440p|2160p] [--fps 24|25|30|48|50|60] [--seconds N] [--limit MBPS] [--cc gcc|explicit] [--limiter shaper|policer]" >&2
+    echo "Usage: docker/run.sh <youtube-url> [--resolution 144p|240p|360p|480p|720p|1080p|1440p|2160p] [--fps 24|25|30|48|50|60] [--seconds N] [--limit MBPS] [--cc gcc|directabc] [--limiter shaper|policer]" >&2
     exit 1
 }
 
@@ -16,7 +16,7 @@ fps=60
 seconds=10
 limit=""
 limiter=shaper
-cc=explicit
+cc=directabc
 url=""
 
 shaper_queue_bytes=100000
@@ -48,7 +48,7 @@ if [[ -z "$url" || ! "$fps" =~ ^(24|25|30|48|50|60)$ || ! "$seconds" =~ ^[0-9]+$
     usage
 fi
 
-if [[ ! "$limiter" =~ ^(shaper|policer)$ || ! "$cc" =~ ^(gcc|explicit)$ ]]; then
+if [[ ! "$limiter" =~ ^(shaper|policer)$ || ! "$cc" =~ ^(gcc|directabc)$ ]]; then
     usage
 fi
 
@@ -124,7 +124,7 @@ feedback_ms=200
 if [[ "$limiter" == "policer" ]]; then
     write_trace "$unlimited_mbps" uplink.trace
     queue_args="--uplink-queue=policer --uplink-queue-args=rate=$((limit * 1000)),bytes=$policer_bucket_bytes"
-elif [[ "$cc" == "explicit" ]]; then
+elif [[ "$cc" == "directabc" ]]; then
     # DirectABC: the shaper also writes the video's rate every 20 ms, which the
     # receiver's estimator feeds back as often
     shaper_mbps="${limit:-$unlimited_mbps}"
@@ -139,7 +139,11 @@ fi
 # Only RTCP feedback goes back to the sender, so this rate never binds
 write_trace "$unlimited_mbps" downlink.trace
 
-uv run python make_configs.py "$run" "$width" "$height" "$fps" "$seconds" "$close_gap" "$feedback_ms" "$cc"
+# AlphaRTC only picks between its own GCC and taking a rate from the receiver;
+# which algorithm computes that rate is BWE_ALGO's business
+alphartc_cc=explicit
+[[ "$cc" == "gcc" ]] && alphartc_cc=gcc
+uv run python make_configs.py "$run" "$width" "$height" "$fps" "$seconds" "$close_gap" "$feedback_ms" "$alphartc_cc"
 
 # Remove containers on exit, even after an error or Ctrl-C
 trap 'docker compose down --remove-orphans >/dev/null 2>&1 || true' EXIT

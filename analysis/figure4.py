@@ -441,9 +441,9 @@ def plot(runs, output):
 # run.sh ends each run folder with _<cc>_<limiter>, which is its column
 COLUMNS = {
     ("gcc", "shaper"): 0,
-    ("explicit", "shaper"): 1,
+    ("directabc", "shaper"): 1,
     ("gcc", "policer"): 2,
-    ("explicit", "policer"): 3,
+    ("qldl", "policer"): 3,
 }
 
 

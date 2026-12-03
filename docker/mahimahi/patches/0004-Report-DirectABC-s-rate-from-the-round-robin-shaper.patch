@@ -1,7 +1,7 @@
-From b000ae68b553896f864570967b7e3939e8d68720 Mon Sep 17 00:00:00 2001
+From dffda2c7528a05571422e9eb62434c22753c470f Mon Sep 17 00:00:00 2001
 From: Kaito Sekiya <kaitosekiya@outlook.com>
 Date: Wed, 2 Dec 2026 18:26:20 -0600
-Subject: [PATCH] Report DirectABC's rate from the round-robin shaper
+Subject: [PATCH 4/4] Report DirectABC's rate from the round-robin shaper
 
 Figure 4's (b) runs the shaper with DirectABC: every 20 ms the shaper
 computes the video flow's sending rate with ABC's control loop (paper Eq. 1)

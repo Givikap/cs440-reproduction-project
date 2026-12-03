@@ -1,32 +1,95 @@
-From d2341724139529ca06b70f625bbb6053bcd59ba2 Mon Sep 17 00:00:00 2001
+From 9e6740f44d109125e5dd750447927e89599fef19 Mon Sep 17 00:00:00 2001
 From: Robert Hayek <hayekr2@gmail.com>
-Date: Tue, 1 Dec 2026 21:55:20 -0600
-Subject: [PATCH 5/6] Shared 100k queue limit
+Date: Tue, 1 Dec 2026 21:26:40 -0600
+Subject: [PATCH 2/4] Add a per-flow round-robin queue
 
+Figure 4's shaper: one shared buffer, a queue per flow keyed by 5-tuple,
+served one packet per flow in turn, dropping from the longest flow when it
+fills.
+
+  mm-link --uplink-queue=roundrobin --uplink-queue-args=bytes=100000
 ---
- .../per_flow_round_robin_packet_queue.cc      | 273 +++++++++++-------
- .../per_flow_round_robin_packet_queue.hh      |  78 +++--
- 2 files changed, 208 insertions(+), 143 deletions(-)
+ src/frontend/linkshell.cc                     |   7 +-
+ src/packet/Makefile.am                        |   3 +-
+ .../per_flow_round_robin_packet_queue.cc      | 222 ++++++++++++++++++
+ .../per_flow_round_robin_packet_queue.hh      |  69 ++++++
+ 4 files changed, 298 insertions(+), 3 deletions(-)
+ create mode 100644 src/packet/per_flow_round_robin_packet_queue.cc
+ create mode 100644 src/packet/per_flow_round_robin_packet_queue.hh
 
+diff --git a/src/frontend/linkshell.cc b/src/frontend/linkshell.cc
+index d6a1da5..84feb34 100755
+--- a/src/frontend/linkshell.cc
++++ b/src/frontend/linkshell.cc
+@@ -7,6 +7,7 @@
+ #include "drop_head_packet_queue.hh"
+ #include "codel_packet_queue.hh"
+ #include "pie_packet_queue.hh"
++#include "per_flow_round_robin_packet_queue.hh"
+ #include "link_queue.hh"
+ #include "packetshell.cc"
+ 
+@@ -24,7 +25,7 @@ void usage_error( const string & program_name )
+     cerr << "          --uplink-queue=QUEUE_TYPE --downlink-queue=QUEUE_TYPE" << endl;
+     cerr << "          --uplink-queue-args=QUEUE_ARGS --downlink-queue-args=QUEUE_ARGS" << endl;
+     cerr << endl;
+-    cerr << "          QUEUE_TYPE = infinite | droptail | drophead | codel | pie" << endl;
++    cerr << "          QUEUE_TYPE = infinite | droptail | drophead | codel | pie | roundrobin" << endl;
+     cerr << "          QUEUE_ARGS = \"NAME=NUMBER[, NAME2=NUMBER2, ...]\"" << endl;
+     cerr << "              (with NAME = bytes | packets | target | interval | qdelay_ref | max_burst)" << endl;
+     cerr << "                  target, interval, qdelay_ref, max_burst are in milli-second" << endl << endl;
+@@ -44,6 +45,8 @@ unique_ptr<AbstractPacketQueue> get_packet_queue( const string & type, const str
+         return unique_ptr<AbstractPacketQueue>( new CODELPacketQueue( args ) );
+     } else if ( type == "pie" ) {
+         return unique_ptr<AbstractPacketQueue>( new PIEPacketQueue( args ) );
++    } else if ( type == "roundrobin" ) {
++      return unique_ptr<AbstractPacketQueue> ( new PerFlowRoundRobinPacketQueue ( args ) );
+     } else {
+         cerr << "Unknown queue type: " << type << endl;
+     }
+@@ -145,7 +148,7 @@ int main( int argc, char *argv[] )
+                     = true;
+                 break;
+             case 'q':
+-                uplink_queue_type = optarg; 
++                uplink_queue_type = optarg;
+                 break;
+             case 'w':
+                 downlink_queue_type = optarg;
+diff --git a/src/packet/Makefile.am b/src/packet/Makefile.am
+index d793dcf..bae7adf 100755
+--- a/src/packet/Makefile.am
++++ b/src/packet/Makefile.am
+@@ -8,4 +8,5 @@ libpacket_a_SOURCES = packetshell.hh packetshell.cc queued_packet.hh \
+                       drop_tail_packet_queue.hh drop_head_packet_queue.hh \
+                       codel_packet_queue.cc codel_packet_queue.hh \
+                       pie_packet_queue.cc pie_packet_queue.hh \
+-                      bindworkaround.hh
++                      bindworkaround.hh \
++                      per_flow_round_robin_packet_queue.cc per_flow_round_robin_packet_queue.hh
 diff --git a/src/packet/per_flow_round_robin_packet_queue.cc b/src/packet/per_flow_round_robin_packet_queue.cc
-index 218eff8..38a14ee 100644
---- a/src/packet/per_flow_round_robin_packet_queue.cc
+new file mode 100644
+index 0000000..38a14ee
+--- /dev/null
 +++ b/src/packet/per_flow_round_robin_packet_queue.cc
-@@ -3,6 +3,7 @@
- #include <arpa/inet.h>
- #include <cassert>
- #include <cstring>
+@@ -0,0 +1,222 @@
++/* -*-mode:c++; tab-width: 4; indent-tabs-mode: nil; c-basic-offset: 4 -*- */
++
++#include <arpa/inet.h>
++#include <cassert>
++#include <cstring>
 +#include <iterator>
- #include <linux/if_ether.h>
- #include <linux/if_tun.h>
- #include <netinet/ip.h>
-@@ -14,158 +15,208 @@
- 
- using namespace std;
- 
--PerFlowRoundRobinPacketQueue::FlowKey
--PerFlowRoundRobinPacketQueue::extract_flow_key(const QueuedPacket &p) {
--  FlowKey key{};
++#include <linux/if_ether.h>
++#include <linux/if_tun.h>
++#include <netinet/ip.h>
++#include <netinet/tcp.h>
++#include <netinet/udp.h>
++
++#include "dropping_packet_queue.hh"
++#include "per_flow_round_robin_packet_queue.hh"
++
++using namespace std;
++
 +unsigned int PerFlowRoundRobinPacketQueue::resolve_byte_limit( const string & args )
 +{
 +    const unsigned int byte_arg = DroppingPacketQueue::get_arg( args, "bytes" );
@@ -36,31 +99,17 @@ index 218eff8..38a14ee 100644
 +    }
 +    return byte_arg;
 +}
- 
--  if (p.contents.size() < sizeof(tun_pi) + sizeof(iphdr)) {
--    return key;
--  }
++
 +PerFlowRoundRobinPacketQueue::FlowKey PerFlowRoundRobinPacketQueue::extract_flow_key( const QueuedPacket & p )
 +{
 +    FlowKey key {};
- 
--  const char *const data = p.contents.data();
++
 +    if ( p.contents.size() < sizeof( tun_pi ) + sizeof( iphdr ) ) {
 +        return key;
 +    }
- 
--  tun_pi pi{};
--  memcpy(&pi, data, sizeof(pi));
--  if (ntohs(pi.proto) != ETH_P_IP) {
--    return key;
--  }
++
 +    const char * const data = p.contents.data();
- 
--  iphdr ip{};
--  memcpy(&ip, data + sizeof(tun_pi), sizeof(ip));
--  if (ip.version != 4) {
--    return key;
--  }
++
 +    tun_pi pi {};
 +    memcpy( &pi, data, sizeof( pi ) );
 +    if ( ntohs( pi.proto ) != ETH_P_IP ) {
@@ -98,82 +147,36 @@ index 218eff8..38a14ee 100644
 +            key.dst_port = ntohs( udp.dest );
 +        }
 +    }
- 
--  const size_t ihl = static_cast<size_t>(ip.ihl) * 4;
--  if (ihl < sizeof(iphdr) || p.contents.size() < sizeof(tun_pi) + ihl) {
-     return key;
--  }
--
--  key.protocol = ip.protocol;
--  key.src_ip = ntohl(ip.saddr);
--  key.dst_ip = ntohl(ip.daddr);
--
--  const bool is_non_fragmented = (ntohs(ip.frag_off) & IP_OFFMASK) == 0;
--  if (is_non_fragmented) {
--    if (key.protocol == IPPROTO_TCP &&
--        p.contents.size() >= sizeof(tun_pi) + ihl + sizeof(tcphdr)) {
--      tcphdr tcp{};
--      memcpy(&tcp, data + sizeof(tun_pi) + ihl, sizeof(tcp));
--      key.src_port = ntohs(tcp.source);
--      key.dst_port = ntohs(tcp.dest);
--    } else if (key.protocol == IPPROTO_UDP &&
--               p.contents.size() >= sizeof(tun_pi) + ihl + sizeof(udphdr)) {
--      udphdr udp{};
--      memcpy(&udp, data + sizeof(tun_pi) + ihl, sizeof(udp));
--      key.src_port = ntohs(udp.source);
--      key.dst_port = ntohs(udp.dest);
--    }
--  }
--
--  return key;
- }
- 
--PerFlowRoundRobinPacketQueue::PerFlowRoundRobinPacketQueue(const string &args)
--    : packet_limit_(DroppingPacketQueue::get_arg(args, "packets")),
--      byte_limit_(DroppingPacketQueue::get_arg(args, "bytes")) {}
++
++    return key;
++}
++
 +PerFlowRoundRobinPacketQueue::PerFlowRoundRobinPacketQueue( const string & args )
 +    : packet_limit_( DroppingPacketQueue::get_arg( args, "packets" ) ),
 +      byte_limit_( resolve_byte_limit( args ) )
 +{}
- 
--bool PerFlowRoundRobinPacketQueue::good_with(
--    const unsigned int size_in_bytes,
--    const unsigned int size_in_packets) const {
--  bool ret = true;
++
 +bool PerFlowRoundRobinPacketQueue::good_with( const unsigned int size_in_bytes,
 +                                              const unsigned int size_in_packets ) const
 +{
 +    bool ret = true;
- 
--  if (byte_limit_) {
--    ret &= (size_in_bytes <= byte_limit_);
--  }
++
 +    if ( byte_limit_ ) {
 +        ret &= ( size_in_bytes <= byte_limit_ );
 +    }
- 
--  if (packet_limit_) {
--    ret &= (size_in_packets <= packet_limit_);
--  }
++
 +    if ( packet_limit_ ) {
 +        ret &= ( size_in_packets <= packet_limit_ );
 +    }
- 
--  return ret;
++
 +    return ret;
- }
- 
--bool PerFlowRoundRobinPacketQueue::good(void) const {
--  return good_with(size_bytes(), size_packets());
++}
++
 +bool PerFlowRoundRobinPacketQueue::good( void ) const
 +{
 +    return good_with( size_bytes(), size_packets() );
- }
- 
--void PerFlowRoundRobinPacketQueue::enqueue(QueuedPacket &&p) {
--  if (not good_with(size_bytes() + p.contents.size(), size_packets() + 1)) {
--    return;
--  }
++}
++
 +void PerFlowRoundRobinPacketQueue::drop_from_longest_flow( void )
 +{
 +    assert( not flow_queues_.empty() );
@@ -186,70 +189,45 @@ index 218eff8..38a14ee 100644
 +            longest = it;
 +        }
 +    }
- 
--  const FlowKey key = extract_flow_key(p);
--  auto [it, inserted] = flow_queues_.emplace(key, queue<QueuedPacket>{});
--  if (inserted) {
--    active_flows_.push(key);
--  }
++
 +    assert( not longest->second.packets.empty() );
 +    const unsigned int dropped_bytes = longest->second.packets.back().contents.size();
 +    longest->second.packets.pop_back();
 +    longest->second.bytes -= dropped_bytes;
- 
--  queue_size_in_bytes_ += p.contents.size();
--  queue_size_in_packets_++;
--  it->second.emplace(std::move(p));
++
 +    queue_size_in_bytes_ -= dropped_bytes;
 +    queue_size_in_packets_--;
- 
--  assert(good());
++
 +    if ( longest->second.packets.empty() ) {
 +        active_flows_.erase( longest->second.active_it );
 +        flow_queues_.erase( longest );
 +    }
- }
- 
--QueuedPacket PerFlowRoundRobinPacketQueue::dequeue(void) {
--  assert(not empty());
++}
++
 +void PerFlowRoundRobinPacketQueue::enqueue( QueuedPacket && p )
 +{
 +    if ( byte_limit_ > 0 && p.contents.size() > byte_limit_ ) {
 +        return;
 +    }
- 
--  const FlowKey key = active_flows_.front();
--  active_flows_.pop();
++
 +    const FlowKey key = extract_flow_key( p );
 +    auto [it, inserted] = flow_queues_.emplace( key, FlowQueue {} );
 +    if ( inserted ) {
 +        active_flows_.push_back( key );
 +        it->second.active_it = std::prev( active_flows_.end() );
 +    }
- 
--  auto it = flow_queues_.find(key);
--  assert(it != flow_queues_.end());
--  assert(not it->second.empty());
++
 +    const unsigned int pkt_bytes = p.contents.size();
 +    it->second.packets.emplace_back( std::move( p ) );
 +    it->second.bytes += pkt_bytes;
- 
--  QueuedPacket ret = std::move(it->second.front());
--  it->second.pop();
++
 +    queue_size_in_bytes_ += pkt_bytes;
 +    queue_size_in_packets_++;
- 
--  queue_size_in_bytes_ -= ret.contents.size();
--  queue_size_in_packets_--;
++
 +    while ( not good() ) {
 +        drop_from_longest_flow();
 +    }
- 
--  if (it->second.empty()) {
--    flow_queues_.erase(it);
--  } else {
--    active_flows_.push(key);
--  }
++
 +    assert( good() );
 +}
 +
@@ -276,113 +254,70 @@ index 218eff8..38a14ee 100644
 +    } else {
 +        active_flows_.splice( active_flows_.end(), active_flows_, active_flows_.begin() );
 +    }
- 
--  assert(good());
++
 +    assert( good() );
- 
--  return ret;
++
 +    return ret;
- }
- 
--bool PerFlowRoundRobinPacketQueue::empty(void) const {
--  return active_flows_.empty();
++}
++
 +bool PerFlowRoundRobinPacketQueue::empty( void ) const
 +{
 +    return active_flows_.empty();
- }
- 
--unsigned int PerFlowRoundRobinPacketQueue::size_bytes(void) const {
--  return queue_size_in_bytes_;
++}
++
 +unsigned int PerFlowRoundRobinPacketQueue::size_bytes( void ) const
 +{
 +    return queue_size_in_bytes_;
- }
- 
--unsigned int PerFlowRoundRobinPacketQueue::size_packets(void) const {
--  return queue_size_in_packets_;
++}
++
 +unsigned int PerFlowRoundRobinPacketQueue::size_packets( void ) const
 +{
 +    return queue_size_in_packets_;
- }
- 
--string PerFlowRoundRobinPacketQueue::to_string(void) const {
--  string ret = "per-flow-round-robin [";
++}
++
 +string PerFlowRoundRobinPacketQueue::to_string( void ) const
 +{
 +    string ret = "per-flow-round-robin [";
- 
--  if (not byte_limit_ and not packet_limit_) {
--    ret += "infinite";
--  } else {
--    if (byte_limit_) {
--      ret += string("bytes=") + std::to_string(byte_limit_);
++
 +    if ( byte_limit_ ) {
 +        ret += string( "bytes=" ) + std::to_string( byte_limit_ );
-     }
- 
--    if (packet_limit_) {
--      if (byte_limit_) {
--        ret += ", ";
--      }
++    }
++
 +    if ( packet_limit_ ) {
 +        if ( byte_limit_ ) {
 +            ret += ", ";
 +        }
- 
--      ret += string("packets=") + std::to_string(packet_limit_);
++
 +        ret += string( "packets=" ) + std::to_string( packet_limit_ );
-     }
--  }
- 
--  ret += "]";
++    }
++
 +    ret += "]";
- 
--  return ret;
++
 +    return ret;
- }
++}
 diff --git a/src/packet/per_flow_round_robin_packet_queue.hh b/src/packet/per_flow_round_robin_packet_queue.hh
-index a30106d..2ae4fc9 100644
---- a/src/packet/per_flow_round_robin_packet_queue.hh
+new file mode 100644
+index 0000000..2ae4fc9
+--- /dev/null
 +++ b/src/packet/per_flow_round_robin_packet_queue.hh
-@@ -5,51 +5,65 @@
- 
- #include <compare>
- #include <cstdint>
+@@ -0,0 +1,69 @@
++/* -*-mode:c++; tab-width: 4; indent-tabs-mode: nil; c-basic-offset: 4 -*- */
++
++#ifndef PER_FLOW_ROUND_ROBIN_PACKET_QUEUE_HH
++#define PER_FLOW_ROUND_ROBIN_PACKET_QUEUE_HH
++
++#include <compare>
++#include <cstdint>
 +#include <deque>
 +#include <list>
- #include <map>
--#include <queue>
- #include <string>
- 
- #include "abstract_packet_queue.hh"
- 
--class PerFlowRoundRobinPacketQueue : public AbstractPacketQueue {
++#include <map>
++#include <string>
++
++#include "abstract_packet_queue.hh"
++
 +class PerFlowRoundRobinPacketQueue : public AbstractPacketQueue
 +{
- private:
--  struct FlowKey {
--    uint32_t src_ip{0};
--    uint32_t dst_ip{0};
--    uint16_t src_port{0};
--    uint16_t dst_port{0};
--    uint8_t protocol{0};
--
--    auto operator<=>(const FlowKey &other) const = default;
--  };
--
--  const unsigned int packet_limit_;
--  const unsigned int byte_limit_;
--  unsigned int queue_size_in_bytes_{0};
--  unsigned int queue_size_in_packets_{0};
--
--  std::map<FlowKey, std::queue<QueuedPacket>> flow_queues_{};
--  std::queue<FlowKey> active_flows_{};
--
--  static FlowKey extract_flow_key(const QueuedPacket &p);
--
--  bool good(void) const;
--  bool good_with(const unsigned int size_in_bytes,
--                 const unsigned int size_in_packets) const;
++private:
 +    static constexpr unsigned int DEFAULT_BYTE_LIMIT = 100000;
 +
 +    struct FlowKey
@@ -418,27 +353,20 @@ index a30106d..2ae4fc9 100644
 +    bool good_with( const unsigned int size_in_bytes,
 +                    const unsigned int size_in_packets ) const;
 +    void drop_from_longest_flow( void );
- 
- public:
--  explicit PerFlowRoundRobinPacketQueue(const std::string &args);
++
++public:
 +    explicit PerFlowRoundRobinPacketQueue( const std::string & args );
- 
--  void enqueue(QueuedPacket &&p) override;
++
 +    void enqueue( QueuedPacket && p ) override;
- 
--  QueuedPacket dequeue(void) override;
++
 +    QueuedPacket dequeue( void ) override;
- 
--  bool empty(void) const override;
++
 +    bool empty( void ) const override;
- 
--  std::string to_string(void) const override;
++
 +    std::string to_string( void ) const override;
- 
--  unsigned int size_bytes(void) const override;
--  unsigned int size_packets(void) const override;
++
 +    unsigned int size_bytes( void ) const override;
 +    unsigned int size_packets( void ) const override;
- };
- 
- #endif /* PER_FLOW_ROUND_ROBIN_PACKET_QUEUE_HH */
++};
++
++#endif /* PER_FLOW_ROUND_ROBIN_PACKET_QUEUE_HH */
