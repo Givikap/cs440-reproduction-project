@@ -8,3 +8,6 @@ __pycache__/
 # Media and results
 /media/
 /artifacts/
+
+# YouTube cookies
+cookies.txt

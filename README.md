@@ -47,6 +47,14 @@ uv run python -m scripts.run <youtube-url> [--resolution 144p|240p|360p|480p|720
 Downloads the video into `media/` (once per video and resolution), converts the first N seconds
 (default 300) to raw video at the given 16:9 resolution (default 720p) and frame rate (default 60 fps) and audio (also cached), streams it, and saves everything in a new folder in `artifacts/data/`, with the settings in `params.json`. `--limit` sets the rate to enforce, in whole Mbps (default 10); `--limit 0` makes the link effectively unlimited with an infinite queue. `--cross-on` and `--cross-off` set how long each cross traffic burst lasts and the pause between bursts, in seconds (default 5 and 30, as in the paper). `--prune-media` deletes the received video and audio afterwards.
 
+If YouTube answers "Sign in to confirm you're not a bot", export your browser's YouTube
+cookies into `cookies.txt` at the repo root (git ignores it), which the scripts then pass to
+yt-dlp:
+```bash
+uv run yt-dlp --cookies-from-browser firefox --cookies cookies.txt --skip-download <youtube-url>
+```
+Use `chrome`, `safari`, etc. instead of `firefox` for those browsers.
+
 `--limiter` picks how that rate is enforced and `--cc` picks the sender's congestion
 control, which together give Figure 4's four columns:
 
@@ -77,19 +85,12 @@ receiver, which its config calls `explicit`; which algorithm computed that rate 
 `BWE_ALGO=directabc`, and `--cc qldl` sets `explicit` and `BWE_ALGO=qldl`.
 
 ```bash
-uv run python -m analysis.figure4 artifacts/data/<run> [<run> ...]
-```
-Plots Figure 4 into `artifacts/plots/`, marking missing data "No data". Each run goes
-into the column its `params.json` says, so the order of the arguments
-does not matter and a run cannot land in the wrong column. The plot is named after the
-last run given; `-o` overrides the output path.
-
-```bash
 uv run python -m scripts.experiment <youtube-url> [--resolution ...] [--fps ...] [--seconds N] [--limit MBPS] [--cross-on S] [--cross-off S] [--bk FRACTION ...] [--prune-media]
 ```
 Runs Figure 4's four configurations with the same settings and plots them. The first three
 columns run once and QLDL runs once per `--bk`, since bk only affects QLDL, so `--bk 0.2 0.4`
-gives two plots that share columns (a)–(c). Each plot is named after its QLDL run.
+gives two plots that share columns (a)–(c). Each plot goes into `artifacts/plots/`, named
+after its QLDL run, with the paper's fixed axes, so peaks past the top are cut off.
 
 ```bash
 uv run python -m scripts.sweep config/sweep.json

@@ -4,7 +4,14 @@ import subprocess
 import imageio_ffmpeg
 import yt_dlp
 
-from scripts.util.config import MEDIA, RESOLUTIONS
+from scripts.util.config import MEDIA, RESOLUTIONS, ROOT
+
+# YouTube asks for sign-in from some networks; cookies.txt is exported from a browser
+COOKIES = ROOT / "cookies.txt"
+
+
+def yt_dlp_options():
+    return {"cookiefile": str(COOKIES)} if COOKIES.is_file() else {}
 
 
 def video_id(url):
@@ -12,7 +19,7 @@ def video_id(url):
     if match:
         return match.group(2)
 
-    with yt_dlp.YoutubeDL({"quiet": True}) as ydl:
+    with yt_dlp.YoutubeDL({"quiet": True, **yt_dlp_options()}) as ydl:
         return ydl.extract_info(url, download=False)["id"]
 
 
@@ -32,6 +39,7 @@ def prepare_media(url, id, resolution, fps, seconds):
             "merge_output_format": "mkv",
             "ffmpeg_location": ffmpeg,
             "outtmpl": str(video),
+            **yt_dlp_options(),
         }
 
         with yt_dlp.YoutubeDL(options) as ydl:
