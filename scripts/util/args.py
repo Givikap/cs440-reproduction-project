@@ -9,4 +9,10 @@ def add_common_arguments(parser):
     parser.add_argument("--fps", type=int, choices=FPS, default=DEFAULTS["fps"])
     parser.add_argument("--seconds", type=int, default=DEFAULTS["seconds"])
     parser.add_argument("--limit", type=int, default=DEFAULTS["limit"], help="Mbps")
+    parser.add_argument(
+        "--cross-on", type=int, default=DEFAULTS["cross_on"], help="seconds"
+    )
+    parser.add_argument(
+        "--cross-off", type=int, default=DEFAULTS["cross_off"], help="seconds"
+    )
     parser.add_argument("--prune-media", action="store_true")

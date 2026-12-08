@@ -9,7 +9,7 @@ from pathlib import Path
 
 from scripts.experiment import experiment
 
-SETTINGS = ["url", "resolution", "fps", "seconds", "limit"]
+SETTINGS = ["url", "resolution", "fps", "seconds", "limit", "cross_on", "cross_off"]
 
 
 def main():

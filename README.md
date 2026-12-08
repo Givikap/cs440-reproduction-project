@@ -42,10 +42,10 @@ publish a release: `make publish` in AlphaRTC, `docker/release.sh` in Mahimahi.
 
 ## Usage
 ```bash
-uv run python -m scripts.run <youtube-url> [--resolution 144p|240p|360p|480p|720p|1080p|1440p|2160p] [--fps 24|25|30|48|50|60] [--seconds N] [--limit MBPS] [--cc gcc|directabc|qldl] [--limiter shaper|policer] [--bk FRACTION] [--prune-media]
+uv run python -m scripts.run <youtube-url> [--resolution 144p|240p|360p|480p|720p|1080p|1440p|2160p] [--fps 24|25|30|48|50|60] [--seconds N] [--limit MBPS] [--cross-on S] [--cross-off S] [--cc gcc|directabc|qldl] [--limiter shaper|policer] [--bk FRACTION] [--prune-media]
 ```
 Downloads the video into `media/` (once per video and resolution), converts the first N seconds
-(default 300) to raw video at the given 16:9 resolution (default 720p) and frame rate (default 60 fps) and audio (also cached), streams it, and saves everything in a new folder in `artifacts/data/`, with the settings in `params.json`. `--limit` sets the rate to enforce, in whole Mbps (default 10); `--limit 0` makes the link effectively unlimited with an infinite queue. `--prune-media` deletes the received video and audio afterwards.
+(default 300) to raw video at the given 16:9 resolution (default 720p) and frame rate (default 60 fps) and audio (also cached), streams it, and saves everything in a new folder in `artifacts/data/`, with the settings in `params.json`. `--limit` sets the rate to enforce, in whole Mbps (default 10); `--limit 0` makes the link effectively unlimited with an infinite queue. `--cross-on` and `--cross-off` set how long each cross traffic burst lasts and the pause between bursts, in seconds (default 5 and 30, as in the paper). `--prune-media` deletes the received video and audio afterwards.
 
 `--limiter` picks how that rate is enforced and `--cc` picks the sender's congestion
 control, which together give Figure 4's four columns:
@@ -85,7 +85,7 @@ does not matter and a run cannot land in the wrong column. The plot is named aft
 last run given; `-o` overrides the output path.
 
 ```bash
-uv run python -m scripts.experiment <youtube-url> [--resolution ...] [--fps ...] [--seconds N] [--limit MBPS] [--bk FRACTION ...] [--prune-media]
+uv run python -m scripts.experiment <youtube-url> [--resolution ...] [--fps ...] [--seconds N] [--limit MBPS] [--cross-on S] [--cross-off S] [--bk FRACTION ...] [--prune-media]
 ```
 Runs Figure 4's four configurations with the same settings and plots them. The first three
 columns run once and QLDL runs once per `--bk`, since bk only affects QLDL, so `--bk 0.2 0.4`
@@ -94,8 +94,8 @@ gives two plots that share columns (a)–(c). Each plot is named after its QLDL 
 ```bash
 uv run python -m scripts.sweep config/sweep.json
 ```
-Runs the experiment for every combination of `url`, `resolution`, `fps`, `seconds` and
-`limit`, each with all the `bk` values. Every setting needs at least one value:
+Runs the experiment for every combination of `url`, `resolution`, `fps`, `seconds`,
+`limit`, `cross_on` and `cross_off`, each with all the `bk` values. Every setting needs at least one value:
 ```json
 {
   "url": ["https://www.youtube.com/watch?v=VVLiyHMGhq4"],
@@ -103,6 +103,8 @@ Runs the experiment for every combination of `url`, `resolution`, `fps`, `second
   "fps": [60],
   "seconds": [300],
   "limit": [5, 10],
+  "cross_on": [5],
+  "cross_off": [30],
   "bk": [0.2, 0.4],
   "prune_media": true
 }
@@ -116,7 +118,7 @@ screen -r sweep  # attach, then Ctrl-A D to detach
 ```
 
 ## Testbed Architecture
-`docker/` holds the Dockerfile, the compose file, and the build scripts. Creates sender and receiver containers connected via a private bridge network (`192.168.10.0/24`). Both use the `qldl` image, and only the sender runs inside Mahimahi. `mm-delay` is the Mahimahi fixed propagation delay, currently 10ms. `mm-link` is the emulated link: the uplink (sender to receiver) follows `--limit` and `--limiter`, the downlink is always effectively unlimited since it carries only feedback. `scripts/run.py` generates both traces (`uplink.trace`, `downlink.trace`) in the run folder. Cross traffic: the receiver runs an iperf3 server, and inside the same Mahimahi shell as the sender an iperf3 client sends 5 Mbps UDP for 5 s every 35 s (first burst after 15 s), logged to `iperf.log`. The receiver only receives video. `estimator/` picks the bandwidth estimator with `BWE_ALGO`, which `scripts/run.py` sets: `directabc` passes on the shaper's rate from `directabc.log` (column (b)), `gcc` runs `estimator/gcc.py` (everything else), and anything unknown returns the fixed `BWE_FIXED_BPS`.
+`docker/` holds the Dockerfile, the compose file, and the build scripts. Creates sender and receiver containers connected via a private bridge network (`192.168.10.0/24`). Both use the `qldl` image, and only the sender runs inside Mahimahi. `mm-delay` is the Mahimahi fixed propagation delay, currently 10ms. `mm-link` is the emulated link: the uplink (sender to receiver) follows `--limit` and `--limiter`, the downlink is always effectively unlimited since it carries only feedback. `scripts/run.py` generates both traces (`uplink.trace`, `downlink.trace`) in the run folder. Cross traffic: the receiver runs an iperf3 server, and inside the same Mahimahi shell as the sender an iperf3 client sends 5 Mbps UDP in bursts of `--cross-on` seconds with `--cross-off` seconds between them, 5 s every 35 s by default (first burst after 15 s), logged to `iperf.log`. The receiver only receives video. `estimator/` picks the bandwidth estimator with `BWE_ALGO`, which `scripts/run.py` sets: `directabc` passes on the shaper's rate from `directabc.log` (column (b)), `gcc` runs `estimator/gcc.py` (everything else), and anything unknown returns the fixed `BWE_FIXED_BPS`.
 Both containers mount the same host directories. `config/` contains the sender and receiver json config templates and the sweep settings. `media/<id>/` holds each downloaded video and its raw .yuv video and .wav audio. `artifacts/data/` has one folder per run with its configs (chosen resolution filled in), links to the input `video_in.yuv` and `audio_in.wav`, the AlphaRTC logs, the receiver's `video_out.yuv` and `audio_out.wav`, and the per packet logs from Mahimahi. `artifacts/plots/` has the figures. The containers run inside that folder, so the configs use relative paths. After the run is complete the docker containers auto-exit.
 
 ![Testbed architecture](static/testbed.png)

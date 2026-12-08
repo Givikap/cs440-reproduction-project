@@ -44,7 +44,7 @@ services:
         ${QUEUE_ARGS:-}
         --uplink-log=mm-uplink.log
         --downlink-log=mm-downlink.log
-        -- sh -c '(sleep 15; while true; do iperf3 -c 192.168.10.3 -u -b 5M -l 1400 -t 5 >>iperf.log 2>&1; sleep 30; done) &
+        -- sh -c '(sleep 15; while true; do iperf3 -c 192.168.10.3 -u -b 5M -l 1400 -t ${CROSS_ON:-5} >>iperf.log 2>&1; sleep ${CROSS_OFF:-30}; done) &
         exec peerconnection_serverless sender.json'
     depends_on:
       - receiver

@@ -15,11 +15,20 @@ def experiment(
     fps=DEFAULTS["fps"],
     seconds=DEFAULTS["seconds"],
     limit=DEFAULTS["limit"],
+    cross_on=DEFAULTS["cross_on"],
+    cross_off=DEFAULTS["cross_off"],
     bks=[DEFAULTS["bk"]],
     prune_media=False,
 ):
-    settings = dict(resolution=resolution, fps=fps, seconds=seconds, limit=limit)
-    settings |= dict(prune_media=prune_media)
+    settings = dict(
+        resolution=resolution,
+        fps=fps,
+        seconds=seconds,
+        limit=limit,
+        cross_on=cross_on,
+        cross_off=cross_off,
+        prune_media=prune_media,
+    )
 
     # bk only affects QLDL, so the other three Figure 4 columns run once
     runs = []

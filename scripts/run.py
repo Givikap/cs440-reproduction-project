@@ -46,7 +46,7 @@ def write_configs(run_dir, resolution, fps, seconds, feedback_ms, congestion_con
     for side in ("sender", "receiver"):
         config = json.loads((ROOT / "config" / f"{side}.json").read_text())
         config["serverless_connection"]["autoclose"] = autoclose[side]
-        
+
         # How often the receiver feeds back its rate, in ms
         config["bwe_feedback_duration"] = feedback_ms
 
@@ -69,7 +69,7 @@ def get_link_settings(limit, cc, limiter):
         # QLDL also gets the policer's rate and bucket level
         if cc == "qldl":
             return UNLIMITED_MBPS, f"{queue_args},cross_port={CROSS_PORT}", "qldl", 20
-        
+
         return UNLIMITED_MBPS, queue_args, "gcc", 200
 
     # Shaper enforces the rate with the trace; DirectABC also gets its rate
@@ -100,6 +100,8 @@ def run(
     fps=DEFAULTS["fps"],
     seconds=DEFAULTS["seconds"],
     limit=DEFAULTS["limit"],
+    cross_on=DEFAULTS["cross_on"],
+    cross_off=DEFAULTS["cross_off"],
     cc=DEFAULTS["cc"],
     limiter=DEFAULTS["limiter"],
     bk=DEFAULTS["bk"],
@@ -117,8 +119,20 @@ def run(
     run_dir = DATA / name
     run_dir.mkdir(parents=True)
 
-    params = dict(url=url, id=id, resolution=resolution, fps=fps, seconds=seconds)
-    params |= dict(limit=limit, cc=cc, limiter=limiter, bk=bk)
+    params = dict(
+        url=url,
+        id=id,
+        resolution=resolution,
+        fps=fps,
+        seconds=seconds,
+        limit=limit,
+        cross_on=cross_on,
+        cross_off=cross_off,
+        cc=cc,
+        limiter=limiter,
+        bk=bk,
+    )
+
     (run_dir / "params.json").write_text(json.dumps(params, indent=2) + "\n")
 
     # Relative links work on the host and in the containers
@@ -154,6 +168,8 @@ def run(
         "QUEUE_ARGS": queue_args,
         "BWE_ALGO": bwe_algo,
         "QLDL_BK_FRACTION": str(bk),
+        "CROSS_ON": str(cross_on),
+        "CROSS_OFF": str(cross_off),
     }
 
     try:

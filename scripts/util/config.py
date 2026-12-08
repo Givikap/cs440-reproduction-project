@@ -31,7 +31,9 @@ DEFAULTS = {
     "fps": 60,
     "seconds": 300,
     "limit": 10,
-    "cc": "directabc",
+    "cross_on": 5,
+    "cross_off": 30,
+    "cc": "gcc",
     "limiter": "shaper",
     "bk": 0.4,
 }

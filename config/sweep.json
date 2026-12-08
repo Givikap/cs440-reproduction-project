@@ -6,6 +6,8 @@
   "fps": [60],
   "seconds": [300],
   "limit": [10],
+  "cross_on": [5],
+  "cross_off": [30],
   "bk": [0.4],
   "prune_media": true
 }
