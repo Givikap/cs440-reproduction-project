@@ -3,7 +3,7 @@
 import argparse
 import os
 
-from analysis.figure4 import plot
+from analysis.figure4_plot import plot
 from scripts.run import run
 from scripts.util.args import add_common_arguments
 from scripts.util.config import COMBOS, DEFAULTS, PLOTS
