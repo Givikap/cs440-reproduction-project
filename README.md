@@ -25,26 +25,20 @@ cd reproduction-project
 
 uv sync
 uv run pre-commit install
+
 docker/build.sh
 ```
-`docker/build.sh` is the only command you need: it builds Mahimahi and AlphaRTC
-from source with our patches, then builds `qldl-alphartc` on top. Both are built
-from pinned upstream commits plus the patches in `docker/mahimahi/patches/` and
-`docker/alphartc/patches/`, so nothing depends on a fork being cloned by hand.
-Mahimahi takes about 30 s.
+`docker/build.sh` is the only command you need: it loads AlphaRTC and Mahimahi as
+prebuilt images from the latest releases of our forks,
+[`Givikap/AlphaRTC`](https://github.com/Givikap/AlphaRTC) and
+[`hayekr/mahimahi`](https://github.com/hayekr/mahimahi) (branch `qldl` in both), then
+builds `qldl` image on top. Rerun it to pick up a new release.
 
-The AlphaRTC build is the expensive part -- a ~25 GB git-ignored checkout in `alphartc/`
-and about 15 minutes on a 24-core machine, nearly all of it `gclient sync`
-pulling the WebRTC source. It is kept out of the image on purpose: the checkout
-is reused, so changing a patch recompiles only what changed and takes under a
-minute, where a Dockerfile would start from scratch every time. See
-[docker/alphartc/README.md](docker/alphartc/README.md).
-
-Our patches raise the video bitrate cap, add the per-frame logging Figure 4's
-frame-rate and latency rows need, and restore WebRTC's own GCC. The stock
-release has none of these and fails quietly against it -- the video simply never
-exceeds 2.5 Mbps -- so `docker/build.sh` checks that `alphartc:latest` really is
-our build and rebuilds it if not. `--rebuild-alphartc` forces that.
+Our AlphaRTC changes raise the video bitrate cap, add the per-frame logging Figure 4's
+frame-rate and latency rows need, and restore WebRTC's own GCC. Our Mahimahi changes
+add the per-flow round-robin shaper and the token bucket policer, and report the rates
+DirectABC and QLDL feed back. To change either, commit to the fork's `qldl` branch and
+publish a release: `make publish` in AlphaRTC, `docker/release.sh` in Mahimahi.
 
 ## Usage
 ```bash
@@ -89,22 +83,17 @@ Plots Figure 4 into `artifacts/plots/`, marking missing data "No data". Each run
 into the column its folder name says (`_<cc>_<limiter>`), so the order of the arguments
 does not matter and a run cannot land in the wrong column. `-o` overrides the output path.
 
-## Docker Architecture
-`docker/` holds the Dockerfile, the compose file, and the scripts. Creates sender and receiver containers connected via a private bridge network (`192.168.10.0/24`). The receiver uses the alphartc image and the sender uses alphartc with embedded mahimahi. `mm-delay` is the Mahimahi fixed propagation delay, currently 10ms. `mm-link` is the emulated link: the uplink (sender to receiver) follows `--limit` and `--limiter`, the downlink is always effectively unlimited since it carries only feedback. `run.sh` generates both traces (`uplink.trace`, `downlink.trace`) in the run folder. Cross traffic: the receiver runs an iperf3 server, and inside the same Mahimahi shell as the sender an iperf3 client sends 5 Mbps UDP for 5 s every 35 s (first burst after 15 s), logged to `iperf.log`. The receiver only receives video. `estimator/` picks the bandwidth estimator with `BWE_ALGO`, which `run.sh` sets: `directabc` passes on the shaper's rate from `directabc.log` (column (b)), `gcc` runs `estimator/gcc.py` (everything else), and anything unknown returns the fixed `BWE_FIXED_BPS`.
+## Testbed Architecture
+`docker/` holds the Dockerfile, the compose file, and the scripts. Creates sender and receiver containers connected via a private bridge network (`192.168.10.0/24`). Both use the `qldl` image, and only the sender runs inside Mahimahi. `mm-delay` is the Mahimahi fixed propagation delay, currently 10ms. `mm-link` is the emulated link: the uplink (sender to receiver) follows `--limit` and `--limiter`, the downlink is always effectively unlimited since it carries only feedback. `run.sh` generates both traces (`uplink.trace`, `downlink.trace`) in the run folder. Cross traffic: the receiver runs an iperf3 server, and inside the same Mahimahi shell as the sender an iperf3 client sends 5 Mbps UDP for 5 s every 35 s (first burst after 15 s), logged to `iperf.log`. The receiver only receives video. `estimator/` picks the bandwidth estimator with `BWE_ALGO`, which `run.sh` sets: `directabc` passes on the shaper's rate from `directabc.log` (column (b)), `gcc` runs `estimator/gcc.py` (everything else), and anything unknown returns the fixed `BWE_FIXED_BPS`.
 Both containers mount the same host directories. `config/` contains the sender and receiver json config templates. `media/<id>/` holds each downloaded video and its raw .yuv video and .wav audio. `artifacts/data/` has one folder per run with its configs (chosen resolution filled in), links to the input `video_in.yuv` and `audio_in.wav`, the AlphaRTC logs, the receiver's `video_out.yuv` and `audio_out.wav`, and the per packet logs from Mahimahi. `artifacts/plots/` has the figures. The containers run inside that folder, so the configs use relative paths. After the run is complete the docker containers auto-exit.
-```
-Sender container                                    Receiver container
-┌──────────────────────────────────────┐            ┌─────────────────────┐
-│ mm-delay 10 -> mm-link (trace)       │            │                     │
-│  |-> AlphaRTC sender                 │--Docker--->│  AlphaRTC receiver  │
-│      (inside both Mahimahi shells)   │  network   │                     │
-└──────────────────────────────────────┘            └─────────────────────┘
-```
+
+![Testbed architecture](static/testbed.png)
+
 ## Outputs
 AlphaRTC sender and receiver logs, Mahimahi uplink and downlink packet logs, the received video, and a sample of the estimator's packet statistics. DirectABC runs also have `directabc.log`, one line per rate the shaper computed: `utc_ms target_bps dequeue_bps queue_bytes`.
 
 Both AlphaRTC logs also carry one `FRAMETRACE` line per frame stage from our
-rebuild: `captured`, `encoded`, `sending`, `first_packet_sent`,
+fork: `captured`, `encoded`, `sending`, `first_packet_sent`,
 `last_packet_sent` on the sender and `complete`, `decode_start`, `decode_end`,
 `rendered` on the receiver. These are the source for Figure 4's frame-rate row
 and its latency breakdown. Every line carries `utc_ms`, so the two sides and the
