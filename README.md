@@ -27,7 +27,7 @@ uv run pre-commit install
 
 docker/build.sh
 ```
-`docker/build.sh` is the only command you need: it loads AlphaRTC and Mahimahi as prebuilt images from the latest releases of our forks, [`Givikap/AlphaRTC`](https://github.com/Givikap/AlphaRTC) and [`hayekr/mahimahi`](https://github.com/hayekr/mahimahi) (branch `qldl` in both), then builds `qldl` image on top. Rerun it to pick up a new release.
+`docker/build.sh` is the only command you need: it loads the `qldl` image from this repo's latest release. Rerun it to pick up a new release. `docker/build.sh --dev` builds `qldl` instead, on top of the AlphaRTC and Mahimahi images from the latest releases of our forks, [`Givikap/AlphaRTC`](https://github.com/Givikap/AlphaRTC) and [`hayekr/mahimahi`](https://github.com/hayekr/mahimahi) (branch `qldl` in both), so use it to test changes to `docker/` or `estimator/`. `docker/release.sh image` builds it that way and publishes it as a new release of the current commit, which must be pushed first.
 
 Our AlphaRTC changes raise the video bitrate cap, add the per-frame logging Figure 4's frame-rate and latency rows need, and restore WebRTC's own GCC. Our Mahimahi changes add the per-flow round-robin shaper and the token bucket policer, and report the rates DirectABC and QLDL feed back. To change either, commit to the fork's `qldl` branch and publish a release: `make publish` in AlphaRTC, `docker/release.sh` in Mahimahi.
 
@@ -78,6 +78,13 @@ screen -dmS sweep -L -Logfile sweep.log uv run python -m scripts.sweep config/sw
 screen -r sweep  # attach, then Ctrl-A D to detach
 ```
 
+```bash
+uv run python -m analysis.figure4_metrics (--video <youtube-url> | --run <run-folder> | --all) [--workers N]
+```
+Summarizes runs in a table, one block per setting with one line per Figure 4 column: video throughput, drop rate, frame rate, freezes per minute (no new frame for 150 ms, as in Figure 6), and median and 99th percentile per-frame latency and queuing delay. Prints it and saves it to `artifacts/figure4_metrics_<name>.csv` and `.txt`, named after the video id, the run, or `all`. `--workers` sets how many runs are read in parallel (default 8, up to ~0.5 GB each).
+
+`docker/release.sh data` publishes `artifacts/data` without the received media as a `data.tar.gz` release, which never becomes the latest release `docker/build.sh` loads. Unpack it with `tar -xzf data.tar.gz -C artifacts`.
+
 ## Testbed Architecture
 `docker/` holds the Dockerfile, the compose file and the build scripts. The sender and receiver containers share the `qldl` image and a private bridge network (`192.168.10.0/24`). Only the sender runs inside Mahimahi, behind `mm-delay` (10 ms) and `mm-link`, whose uplink follows `--limit` and `--limiter` and whose downlink, carrying only feedback, is unlimited. `scripts/run.py` writes both traces into the run folder.
 
@@ -85,7 +92,7 @@ Cross traffic: an iperf3 client in the sender's Mahimahi shell sends 5 Mbps UDP 
 
 `estimator/` is the receiver's bandwidth estimator, picked by `BWE_ALGO`: `gcc` runs `estimator/gcc.py`, `directabc` and `qldl` pass on the rates the shaper and policer report, and anything else returns the fixed `BWE_FIXED_BPS`.
 
-Both containers mount `config/` (sender and receiver config templates, sweep settings), `media/<id>/` (each video with its .yuv and .wav) and `artifacts/`: `data/` has one folder per run, which the containers run in, and `plots/` has the figures. The containers exit when the run is done.
+Both containers mount `config/` (sender and receiver config templates, sweep settings), `media/<id>/` (each video with its .yuv and .wav) and `artifacts/`: `data/` has one folder per run, which the containers run in, `plots/` has the figures, with the metrics tables in `artifacts/` itself. The containers exit when the run is done.
 
 ![Testbed architecture](static/testbed.png)
 
