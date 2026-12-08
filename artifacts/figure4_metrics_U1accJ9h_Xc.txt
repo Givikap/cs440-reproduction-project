@@ -1,0 +1,53 @@
+id U1accJ9h_Xc, resolution 720p, fps 60, seconds 300, limit 5, cross_on 5, cross_off 15
+   column  video_mbps  drop_%  frame_rate  freezes_per_min  latency_p50  latency_p99  queuing_p50  queuing_p99
+      (a)         1.9     3.1        49.2              8.6        220.0        495.5          3.5        203.2
+      (b)         3.6     0.0        55.2              2.6        137.0        195.0         16.3        110.0
+      (c)         3.7    19.2        47.4              5.8         75.0        110.0          1.0          1.0
+(d) bk0.2         4.3     4.8        55.9              2.0         87.0        124.2          1.0          1.0
+(d) bk0.4         4.3     0.4        56.9              2.2         85.0        123.0          1.0          1.0
+(d) bk0.6         4.4     0.3        58.0              1.6         85.0        131.0          1.0          1.0
+
+id U1accJ9h_Xc, resolution 720p, fps 60, seconds 300, limit 5, cross_on 5, cross_off 30
+   column  video_mbps  drop_%  frame_rate  freezes_per_min  latency_p50  latency_p99  queuing_p50  queuing_p99
+      (a)         2.8     4.1        50.1              7.4        212.0        562.5          5.7        170.0
+      (b)         3.9     0.0        55.8              2.4        131.0        172.0         14.9        105.9
+      (c)         4.4    20.6        47.1              6.4         75.0        223.7          1.0          1.0
+(d) bk0.2         4.6    32.7        33.1              2.4         81.0        272.6          1.0          1.0
+(d) bk0.4         4.5    15.9        49.0              2.2         79.0        218.1          1.0          1.0
+(d) bk0.6         4.6     2.6        57.0              1.4         91.0        122.0          1.0          1.0
+
+id U1accJ9h_Xc, resolution 720p, fps 60, seconds 300, limit 10, cross_on 5, cross_off 15
+   column  video_mbps  drop_%  frame_rate  freezes_per_min  latency_p50  latency_p99  queuing_p50  queuing_p99
+      (a)         4.8     5.7        51.5              6.2        168.0        260.6          3.7        145.5
+      (b)         6.7     0.0        57.0              1.6        110.0        144.0          9.6         47.7
+      (c)         6.7    21.9        47.4              5.6         72.0        107.0          1.0          1.0
+(d) bk0.2         8.2     7.5        54.4              2.8         79.0        157.0          1.0          1.0
+(d) bk0.4         8.6     5.8        54.6              3.2         76.0        173.2          1.0          1.0
+(d) bk0.6         8.6     8.7        53.6              2.0         77.0        115.0          1.0          1.0
+
+id U1accJ9h_Xc, resolution 720p, fps 60, seconds 300, limit 10, cross_on 5, cross_off 30
+   column  video_mbps  drop_%  frame_rate  freezes_per_min  latency_p50  latency_p99  queuing_p50  queuing_p99
+      (a)         6.0     6.1        55.3              6.0        161.0        531.4          4.9        155.8
+      (b)         7.0     0.0        57.5              0.6        105.0        136.0          9.7         41.0
+      (c)         7.7    19.6        50.4              5.0         74.0        255.0          1.0          1.0
+(d) bk0.2         8.9    34.2        33.3              2.2         72.0        187.0          1.0          1.0
+(d) bk0.4         8.9     8.8        54.7              1.8         78.0        206.0          1.0          1.0
+(d) bk0.6         9.0     2.9        56.7              1.6         80.0        131.0          1.0          1.0
+
+id U1accJ9h_Xc, resolution 720p, fps 60, seconds 300, limit 20, cross_on 5, cross_off 15
+   column  video_mbps  drop_%  frame_rate  freezes_per_min  latency_p50  latency_p99  queuing_p50  queuing_p99
+      (a)        15.1    10.3        57.7              5.2         76.0        334.8         11.8         50.2
+      (b)        12.1     0.1        58.8              0.2         77.0         97.0          6.4         24.6
+      (c)        16.4    13.9        57.3              3.2         66.0        230.2          1.0          1.0
+(d) bk0.2        16.3    24.0        47.1              7.6         71.0        399.6          1.0          1.0
+(d) bk0.4        16.5     7.1        57.5              1.6         68.0        238.0          1.0          1.0
+(d) bk0.6        16.7    17.5        50.6              4.2         70.0        212.2          1.0          1.0
+
+id U1accJ9h_Xc, resolution 720p, fps 60, seconds 300, limit 20, cross_on 5, cross_off 30
+   column  video_mbps  drop_%  frame_rate  freezes_per_min  latency_p50  latency_p99  queuing_p50  queuing_p99
+      (a)        15.8     9.3        57.9              4.6         79.0        302.0         11.8         49.6
+      (b)        12.3     0.1        58.7              0.2         81.0        114.0          6.3         24.6
+      (c)        17.6    11.1        58.6              1.4         70.0        191.0          1.0          1.0
+(d) bk0.2        15.2     4.9        56.0              2.0         70.0        194.0          1.0          1.0
+(d) bk0.4        16.2     2.1        59.7              0.2         69.0        193.0          1.0          1.0
+(d) bk0.6        16.4     1.2        59.6              0.4         70.0         96.0          1.0          1.0

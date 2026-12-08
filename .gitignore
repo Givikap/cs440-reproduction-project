@@ -7,7 +7,7 @@ __pycache__/
 
 # Media and results
 /media/
-/artifacts/
+/artifacts/data/
 
 # YouTube cookies
 cookies.txt
