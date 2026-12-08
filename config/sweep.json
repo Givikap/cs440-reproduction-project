@@ -1,13 +1,16 @@
 {
   "url": [
-    "https://www.youtube.com/watch?v=VVLiyHMGhq4"
+    "https://www.youtube.com/watch?v=QVctog5F_jY",
+    "https://www.youtube.com/watch?v=U1accJ9h_Xc",
+    "https://www.youtube.com/watch?v=aqz-KE-bpKQ"
+
   ],
   "resolution": ["720p"],
   "fps": [60],
   "seconds": [300],
-  "limit": [10],
+  "limit": [5, 10, 20],
   "cross_on": [5],
-  "cross_off": [30],
-  "bk": [0.4],
+  "cross_off": [15, 30],
+  "bk": [0.2, 0.4, 0.6],
   "prune_media": true
 }
