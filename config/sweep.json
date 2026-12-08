@@ -1,0 +1,11 @@
+{
+  "url": [
+    "https://www.youtube.com/watch?v=VVLiyHMGhq4"
+  ],
+  "resolution": ["720p"],
+  "fps": [60],
+  "seconds": [300],
+  "limit": [10],
+  "bk": [0.4],
+  "prune_media": true
+}
