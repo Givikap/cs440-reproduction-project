@@ -1,37 +1,72 @@
-import argparse
-import math
-import os
-import re
-from pathlib import Path
-
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 from matplotlib.lines import Line2D
 from matplotlib.patches import Patch
 
-from scripts.util.config import COMBOS, PLOTS, load_params
+from scripts.util.config import COMBOS, load_params
 
-# Bottom to top of the latency stack, which is also the order of its legend
-LATENCY_COMPONENTS = [
+IPERF_PACKET_BYTES = 1432
+
+TITLES = [
+    "Throughput (Mbps)",
+    "Frames Per Second",
+    "Packet Droprate (%)",
+    "Per-Frame Latency (ms)",
+]
+COLORS = {
+    "cross": "yellow",
+    "video": "red",
+    "fps": "green",
+    "drops": "red",
+    "encode": "skyblue",
+    "decode": "purple",
+    "queuing": "yellow",
+    "transport": "green",
+    "jitter": "red",
+}
+# Bottom to top of the latency stack
+LATENCY_STACK = [
     ("encode", "Encode"),
     ("transport", "Transport"),
     ("queuing", "Queuing Delay"),
     ("jitter", "Jitter Buffer"),
     ("decode", "Decode"),
 ]
+# The paper's legend order, filled column by column
+LATENCY_LEGEND = [
+    ("encode", "Encode"),
+    ("decode", "Decode"),
+    ("queuing", "Queuing Delay"),
+    ("transport", "Transport"),
+    ("jitter", "Jitter Buffer"),
+]
+STYLE = {
+    "pdf.fonttype": 42,
+    "font.size": 5.5,
+    "axes.titlesize": 5,
+    "axes.labelsize": 5,
+    "axes.titlepad": 2,
+    "axes.linewidth": 0.6,
+    "lines.linewidth": 0.8,
+    "xtick.labelsize": 4.5,
+    "ytick.labelsize": 4.5,
+    "xtick.major.size": 2,
+    "ytick.major.size": 2,
+    "xtick.major.width": 0.6,
+    "ytick.major.width": 0.6,
+    "xtick.major.pad": 1.5,
+    "ytick.major.pad": 1.5,
+    "axes.labelpad": 1,
+}
 
 
 def read_mahimahi(path):
     start = None
-    queue = ""
     rows = []
     for line in path.read_text().splitlines():
         if line.startswith("# init timestamp:"):
             start = int(line.split(":")[1])
-            continue
-        if line.startswith("# queue:"):
-            queue = line.partition(":")[2].strip()
             continue
         fields = line.split()
         if len(fields) >= 3 and fields[1] in ("+", "-", "#"):
@@ -41,7 +76,7 @@ def read_mahimahi(path):
                 (ms / 1000, (ms - delay) / 1000, fields[1], int(fields[2]), delay)
             )
     columns = ["time", "arrival", "kind", "bytes", "delay"]
-    return start, queue, pd.DataFrame(rows, columns=columns)
+    return start, pd.DataFrame(rows, columns=columns)
 
 
 def read_frame_trace(path):
@@ -67,145 +102,81 @@ def read_frame_trace(path):
 
 def frame_latency(sender_trace, receiver_trace, queuing_ms):
     """Per-frame latency by component, keyed by render time in seconds."""
-    sending = sender_trace.get("sending", {})
-    sent = sender_trace.get("first_packet_sent", {})
-    captured = sender_trace.get("captured", {})
-    encoded = sender_trace.get("encoded", {})
-
     rows = []
-    for wire_ts, frame in sending.items():
-        encoder_ts = frame.get("encoder_rtp_timestamp")
-        first_sent = sent.get(wire_ts)
-        stages = [
-            captured.get(encoder_ts),
-            encoded.get(encoder_ts),
-            receiver_trace.get("complete", {}).get(wire_ts),
-            receiver_trace.get("decode_start", {}).get(wire_ts),
-            receiver_trace.get("decode_end", {}).get(wire_ts),
-            receiver_trace.get("rendered", {}).get(wire_ts),
-        ]
-        if encoder_ts is None or first_sent is None:
+    for wire_ts, frame in sender_trace["sending"].items():
+        encoder_ts = frame["encoder_rtp_timestamp"]
+        try:
+            first_sent = sender_trace["first_packet_sent"][wire_ts]["utc_ms"]
+            capture = sender_trace["captured"][encoder_ts]["utc_ms"]
+            encode = sender_trace["encoded"][encoder_ts]["utc_ms"]
+            complete, start, end, render = (
+                receiver_trace[stage][wire_ts]["utc_ms"]
+                for stage in ("complete", "decode_start", "decode_end", "rendered")
+            )
+        except KeyError:
+            # Frames dropped or cut off by the end of the run
             continue
-        if any(stage is None for stage in stages):
-            continue
-        capture, encode, complete, start, end, render = (s["utc_ms"] for s in stages)
 
-        queuing = queuing_ms(first_sent["utc_ms"], complete)
-        # Wire time less the queuing Mahimahi already accounts for
-        transport = max(0.0, (complete - encode) - queuing)
-
+        queuing = queuing_ms(first_sent, complete)
         rows.append(
             {
                 "time": render / 1000,
                 "encode": max(0, encode - capture),
-                "transport": transport,
+                # Wire time less the queuing Mahimahi already accounts for
+                "transport": max(0, complete - encode - queuing),
                 "queuing": queuing,
                 "jitter": max(0, start - complete),
                 "decode": max(0, end - start),
             }
         )
-
-    columns = ["time", "encode", "transport", "queuing", "jitter", "decode"]
-    return pd.DataFrame(rows, columns=columns).sort_values("time")
+    return pd.DataFrame(rows).sort_values("time")
 
 
 def per_second(times, values, seconds):
     return values.groupby(times.astype(int)).sum().reindex(range(seconds), fill_value=0)
 
 
-def mbps(packets, seconds):
-    return per_second(packets["time"], packets["bytes"], seconds) * 8 / 1e6
-
-
-def no_data(ax):
-    ax.text(
-        0.5,
-        0.5,
-        "No data",
-        transform=ax.transAxes,
-        ha="center",
-        va="center",
-        color="gray",
-    )
-
-
-def draw_column(axes, run, colors):
+def draw_column(axes, run):
     throughput, fps, drops, latency = axes
-
-    if run is None:
-        for ax in axes:
-            no_data(ax)
-        return 0, [None] * 4, [None] * 4
-
-    iperf_packet_bytes = 1432
-
-    start, queue, link = read_mahimahi(run / "mm-uplink.log")
-
-    # Axes follow the settings, not the data, so columns stay comparable
     params = load_params(run)
-    source_fps, seconds = params["fps"], params["seconds"]
+    seconds = params["seconds"]
 
-    opportunities = link[link["kind"] == "#"]
+    start, link = read_mahimahi(run / "mm-uplink.log")
     packets = link[link["kind"] != "#"]
-    is_cross = packets["bytes"] == iperf_packet_bytes
+    is_cross = packets["bytes"] == IPERF_PACKET_BYTES
     video, cross = packets[~is_cross], packets[is_cross]
 
-    video_mbps = mbps(video[video["kind"] == "-"], seconds)
-    cross_mbps = mbps(cross[cross["kind"] == "-"], seconds)
     # Stacked, so the top of the band is what the link actually carried
+    video_out, cross_out = video[video["kind"] == "-"], cross[cross["kind"] == "-"]
     throughput.stackplot(
-        video_mbps.index,
-        cross_mbps,
-        video_mbps,
-        colors=[colors["cross"], colors["video"]],
+        range(seconds),
+        per_second(cross_out["time"], cross_out["bytes"], seconds) * 8 / 1e6,
+        per_second(video_out["time"], video_out["bytes"], seconds) * 8 / 1e6,
+        colors=[COLORS["cross"], COLORS["video"]],
         alpha=0.5,
         linewidth=0,
     )
-    total_mbps = video_mbps + cross_mbps
+    throughput.axhline(params["limit"], color="black", linestyle="-.", linewidth=1)
 
-    # The policer's rate is in its queue arguments, since its trace runs at ~1 Gbps
-    policed = re.search(r"token-bucket-policer.*?rate=(\d+)kbps", queue)
-    if policed:
-        enforced_mbps = int(policed.group(1)) / 1000
-    elif "infinite" not in queue:
-        duration = opportunities["time"].max() - opportunities["time"].min()
-        enforced_mbps = opportunities["bytes"].sum() * 8 / 1e6 / duration
-    else:
-        enforced_mbps = None
-
-    if enforced_mbps is not None:
-        throughput.axhline(enforced_mbps, color="black", linestyle="-.", linewidth=1)
-
-    arrived = per_second(video["arrival"], (video["kind"] == "+").astype(int), seconds)
-    delivered = per_second(
-        video["arrival"], (video["kind"] == "-").astype(int), seconds
-    )
+    arrived = per_second(video["arrival"], video["kind"] == "+", seconds)
+    delivered = per_second(video["arrival"], video["kind"] == "-", seconds)
     drop_percent = ((arrived - delivered) / arrived * 100).fillna(0)
-    drops.plot(drop_percent.index, drop_percent, color="red")
-
-    departed = video[(video["kind"] == "-") & (video["time"] < seconds)]
+    drops.plot(drop_percent.index, drop_percent, color=COLORS["drops"])
 
     sender_trace = read_frame_trace(run / "sender.log")
     receiver_trace = read_frame_trace(run / "receiver.log")
 
     rendered = pd.Series(
-        [
-            frame["utc_ms"] / 1000 - start / 1000
-            for frame in receiver_trace.get("rendered", {}).values()
-        ]
+        [frame["utc_ms"] - start for frame in receiver_trace["rendered"].values()]
     )
-    fps_per_second = (
-        rendered.astype(int)
-        .value_counts()
-        .reindex(range(seconds), fill_value=0)
-        .sort_index()
-    )
-    fps.plot(fps_per_second.index, fps_per_second, color=colors["fps"])
+    frames_per_second = rendered.floordiv(1000).astype(int).value_counts()
+    frames_per_second = frames_per_second.reindex(range(seconds), fill_value=0)
+    fps.plot(frames_per_second.index, frames_per_second, color=COLORS["fps"])
 
     # No sequence numbers in the log, so match packets to a frame by send window
-    in_order = departed.sort_values("arrival")
-    arrivals = in_order["arrival"].to_numpy() * 1000 + start
-    totals = np.concatenate([[0.0], np.cumsum(in_order["delay"].to_numpy())])
+    departed = video_out.sort_values("arrival")
+    arrivals = departed["arrival"].to_numpy() * 1000 + start
+    totals = np.concatenate([[0.0], np.cumsum(departed["delay"].to_numpy())])
 
     def queuing_ms(sent_utc_ms, complete_utc_ms):
         low = np.searchsorted(arrivals, sent_utc_ms, "left")
@@ -216,112 +187,73 @@ def draw_column(axes, run, colors):
 
     frames = frame_latency(sender_trace, receiver_trace, queuing_ms)
     frames = frames[frames["time"] - start / 1000 < seconds]
-
-    components = [name for name, _ in LATENCY_COMPONENTS]
     latency.stackplot(
         frames["time"] - start / 1000,
-        *[frames[component] for component in components],
-        colors=[colors[component] for component in components],
+        *[frames[name] for name, _ in LATENCY_STACK],
+        colors=[COLORS[name] for name, _ in LATENCY_STACK],
         alpha=0.5,
         linewidth=0,
     )
 
-    total = frames[components].sum(axis=1)
-    return (
-        seconds,
-        [total_mbps.max(), fps_per_second.max(), drop_percent.max(), total.max()],
-        [enforced_mbps, source_fps, 100, None],
-    )
+    # Fixed axes like the paper's, so peaks past the top are cut off
+    limits = [params["limit"], 50, 100, 250]
+    tops = [1.5 * params["limit"], 70, 110, 450]
+    for ax, limit, top in zip(axes, limits, tops):
+        ax.set_ylim(0, top)
+        ax.set_yticks([0, limit])
 
 
-def add_legend(fig, title, handles, loc, x, ncol=3):
+def add_legend(fig, title, handles, loc, x):
     legend = fig.legend(
         handles=handles,
-        ncol=ncol,
+        ncol=3,
         loc=loc,
-        bbox_to_anchor=(x, 0.89),
+        bbox_to_anchor=(x, 0.84),
         fancybox=False,
         edgecolor="black",
         framealpha=1,
         fontsize=5,
-        handlelength=2.5,
-        columnspacing=1.5,
+        handlelength=2,
+        columnspacing=1.2,
+        borderpad=0.3,
+        labelspacing=0.2,
     )
-    legend.get_frame().set_linewidth(0.5)
+    legend.get_frame().set_linewidth(0.6)
     fig.canvas.draw()
     box = legend.get_window_extent().transformed(fig.transFigure.inverted())
     fig.text(
         (box.x0 + box.x1) / 2,
-        box.y1 + 0.02,
+        box.y1 + 0.06,
         title,
         ha="center",
         va="bottom",
-        fontsize=6,
+        fontsize=5.5,
     )
 
 
 def plot(runs, plot_path):
-    captions = [caption for caption, _, _ in COMBOS]
-    titles = [
-        "Throughput (Mbps)",
-        "Frames Per Second",
-        "Packet Droprate (%)",
-        "Per-Frame Latency (ms)",
-    ]
-    colors = {
-        "cross": "yellow",
-        "video": "red",
-        "fps": "green",
-        "encode": "skyblue",
-        "decode": "purple",
-        "queuing": "yellow",
-        "transport": "green",
-        "jitter": "red",
-    }
-    style = {
-        "pdf.fonttype": 42,
-        "font.size": 5,
-        "axes.titlesize": 5.5,
-        "axes.titlepad": 2,
-        "axes.linewidth": 0.6,
-        "lines.linewidth": 0.8,
-        "xtick.labelsize": 4.5,
-        "ytick.labelsize": 4.5,
-        "xtick.major.size": 2,
-        "ytick.major.size": 2,
-        "xtick.major.width": 0.5,
-        "ytick.major.width": 0.5,
-        "xtick.major.pad": 1.5,
-        "ytick.major.pad": 1.5,
-        "axes.labelpad": 1.5,
-    }
-
-    with plt.rc_context(style):
+    with plt.rc_context(STYLE):
         fig, grid = plt.subplots(
             4,
             4,
-            figsize=(7, 2.7),
-            sharex=True,
+            figsize=(7.14, 2.1),
+            sharex="col",
             gridspec_kw={"height_ratios": [2, 1, 1, 2]},
         )
+        fig.subplots_adjust(
+            left=0.04, right=0.99, top=0.69, bottom=0.17, hspace=0.95, wspace=0.18
+        )
 
-        seconds = 0
-        maxima = []
-        limits = []
-        for col, (caption, run) in enumerate(zip(captions, runs)):
-            axes = grid[:, col]
-            run_seconds, run_maxima, run_limits = draw_column(axes, run, colors)
-            seconds = max(seconds, run_seconds)
-            maxima.append(run_maxima)
-            limits.append(run_limits)
-            for ax, title in zip(axes, titles):
+        for axes, run, (caption, _, _) in zip(grid.T, runs, COMBOS):
+            draw_column(axes, run)
+            for ax, title in zip(axes, TITLES):
                 ax.set_title(title)
             axes[-1].set_xlabel("Time (s)")
             axes[-1].annotate(
                 caption,
                 xy=(0.5, 0),
                 xycoords="axes fraction",
-                xytext=(0, -20),
+                xytext=(0, -24),
                 textcoords="offset points",
                 ha="center",
                 va="top",
@@ -330,44 +262,13 @@ def plot(runs, plot_path):
                 fontfamily="STIXGeneral",
             )
 
-        for row in range(4):
-            reached = [m[row] for m in maxima if m[row] is not None]
-            setting = [l[row] for l in limits if l[row] is not None]
-            if not reached:
-                for ax in grid[row]:
-                    ax.set_yticks([])
-                continue
-            # Fit both the data and the setting, and label the setting where there is one
-            top = max(max(reached), max(setting, default=0)) * 1.08
-            tick = max(setting) if setting else max(math.ceil(max(reached)), 1)
-            for ax in grid[row]:
-                ax.set_ylim(0, top)
-                ax.set_yticks([0, tick])
-                ax.set_yticklabels(["0", f"{round(tick)}"])
-
-        grid[0, 0].set_xlim(0, seconds)
-        grid[0, 0].set_xticks(np.linspace(0, seconds, 7))
-
-        fig.tight_layout(rect=(0, 0, 1, 0.8), h_pad=1.2, w_pad=3)
-
         add_legend(
             fig,
             "Throughput Graph Legend",
             [
-                Patch(
-                    color=colors["cross"], alpha=0.5, linewidth=0, label="Cross flow"
-                ),
-                Patch(
-                    color=colors["video"], alpha=0.5, linewidth=0, label="Video flow"
-                ),
-                Line2D(
-                    [],
-                    [],
-                    color="black",
-                    linestyle="-.",
-                    linewidth=1,
-                    label="Enforced rate",
-                ),
+                Patch(color=COLORS["cross"], alpha=0.5, lw=0, label="Cross flow"),
+                Patch(color=COLORS["video"], alpha=0.5, lw=0, label="Video flow"),
+                Line2D([], [], color="black", linestyle="-.", label="Enforced rate"),
             ],
             loc="center right",
             x=0.49,
@@ -376,37 +277,13 @@ def plot(runs, plot_path):
             fig,
             "Per-frame Latency Graph Legend",
             [
-                Patch(color=colors[name], alpha=0.5, linewidth=0, label=label)
-                for name, label in LATENCY_COMPONENTS
+                Patch(color=COLORS[name], alpha=0.5, lw=0, label=label)
+                for name, label in LATENCY_LEGEND
             ],
             loc="center left",
-            x=0.51,
-            ncol=len(LATENCY_COMPONENTS),
+            x=0.52,
         )
 
         plot_path.parent.mkdir(parents=True, exist_ok=True)
-        fig.savefig(plot_path, bbox_inches="tight", pad_inches=0.15, dpi=300)
+        fig.savefig(plot_path, bbox_inches="tight", pad_inches=0.05, dpi=300)
         plt.close(fig)
-
-
-def main():
-    parser = argparse.ArgumentParser(description="Plot Figure 4, one run per column")
-
-    parser.add_argument("runs", type=Path, nargs="+")
-    parser.add_argument("-o", "--output", type=Path)
-
-    args = parser.parse_args()
-
-    columns = {(cc, limiter): i for i, (_, cc, limiter) in enumerate(COMBOS)}
-    runs = [None] * len(COMBOS)
-    for run in args.runs:
-        params = load_params(run)
-        runs[columns[(params["cc"], params["limiter"])]] = run.resolve()
-
-    plot_path = args.output or PLOTS / f"figure4_{args.runs[-1].resolve().name}.pdf"
-    plot(runs, plot_path)
-    print(os.path.relpath(plot_path))
-
-
-if __name__ == "__main__":
-    main()

@@ -90,7 +90,7 @@ uv run python -m scripts.experiment <youtube-url> [--resolution ...] [--fps ...]
 Runs Figure 4's four configurations with the same settings and plots them. The first three
 columns run once and QLDL runs once per `--bk`, since bk only affects QLDL, so `--bk 0.2 0.4`
 gives two plots that share columns (a)–(c). Each plot goes into `artifacts/plots/`, named
-after its QLDL run, with the paper's fixed axes, so peaks past the top are cut off.
+after its QLDL run up to the bk, with the paper's fixed axes, so peaks past the top are cut off.
 
 ```bash
 uv run python -m scripts.sweep config/sweep.json

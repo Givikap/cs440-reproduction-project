@@ -42,7 +42,7 @@ def experiment(
     caption, cc, limiter = COMBOS[3]
     for bk in bks:
         qldl_run = run(url, cc=cc, limiter=limiter, bk=bk, **settings)
-        plot_path = PLOTS / f"figure4_{qldl_run.name}.pdf"
+        plot_path = PLOTS / f"figure4_{qldl_run.name.removesuffix('_qldl_policer')}.pdf"
 
         plot(runs + [qldl_run], plot_path)
 
