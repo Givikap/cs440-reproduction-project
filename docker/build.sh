@@ -3,8 +3,9 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 
-# Build Mahimahi and AlphaRTC separately with patches applied, then the testbed
-./mahimahi/build.sh
-./alphartc/build.sh
+curl -fsSL https://github.com/Givikap/AlphaRTC/releases/latest/download/alphartc-qldl.tar.gz |
+    docker load
+curl -fsSL https://github.com/hayekr/mahimahi/releases/latest/download/mahimahi-qldl.tar.gz |
+    docker load
 
 docker compose build

@@ -18,7 +18,7 @@ limit=""
 limiter=shaper
 cc=directabc
 # QLDL's bucket threshold, which the paper leaves open, as a share of the
-# bucket. 0.4 came out best in our sweep, see docker/mahimahi/README.md
+# bucket. 0.4 came out best in our sweep
 bk=0.4
 url=""
 
