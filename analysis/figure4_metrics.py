@@ -1,8 +1,9 @@
-"""Compare one video's runs in a table of summary metrics, saved to artifacts/figure4_metrics_<id>.csv and .txt."""
+"""Compare runs of one video, one run, or all runs in a table of summary metrics, saved to artifacts/figure4_metrics_<name>.csv and .txt."""
 
 import argparse
 import os
 from multiprocessing import Pool
+from pathlib import Path
 
 import pandas as pd
 
@@ -55,13 +56,21 @@ def summarize_or_skip(run):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("url")
+    target = parser.add_mutually_exclusive_group(required=True)
+    target.add_argument("--video", metavar="URL")
+    target.add_argument("--run", type=Path)
+    target.add_argument("--all", action="store_true")
     parser.add_argument("--workers", type=int, default=8)
 
     args = parser.parse_args()
 
-    id = video_id(args.url)
-    runs = [run for run in sorted(DATA.iterdir()) if load_params(run)["id"] == id]
+    if args.video:
+        name = video_id(args.video)
+        runs = [run for run in sorted(DATA.iterdir()) if load_params(run)["id"] == name]
+    elif args.run:
+        name, runs = args.run.name, [args.run]
+    else:
+        name, runs = "all", sorted(DATA.iterdir())
 
     with Pool(args.workers) as pool:
         rows = [row for row in pool.map(summarize_or_skip, runs) if row]
@@ -70,7 +79,7 @@ def main():
         ["id", "limit", "cross_on", "cross_off", "column"]
     )
 
-    csv_path = ROOT / "artifacts" / f"figure4_metrics_{id}.csv"
+    csv_path = ROOT / "artifacts" / f"figure4_metrics_{name}.csv"
     table.to_csv(csv_path, index=False)
 
     # One block per setting, one line per Figure 4 column
