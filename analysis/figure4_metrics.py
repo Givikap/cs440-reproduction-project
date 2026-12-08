@@ -2,6 +2,7 @@
 
 import argparse
 import os
+from multiprocessing import Pool
 
 import pandas as pd
 
@@ -45,19 +46,25 @@ def summarize(run):
     }
 
 
+def summarize_or_skip(run):
+    try:
+        return summarize(run)
+    except Exception as err:
+        print(f"Skipped {os.path.relpath(run)}: {err!r}")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("url")
+    parser.add_argument("--workers", type=int, default=8)
 
-    id = video_id(parser.parse_args().url)
+    args = parser.parse_args()
+
+    id = video_id(args.url)
     runs = [run for run in sorted(DATA.iterdir()) if load_params(run)["id"] == id]
 
-    rows = []
-    for run in runs:
-        try:
-            rows.append(summarize(run))
-        except Exception as err:
-            print(f"Skipped {os.path.relpath(run)}: {err!r}")
+    with Pool(args.workers) as pool:
+        rows = [row for row in pool.map(summarize_or_skip, runs) if row]
 
     table = pd.DataFrame(rows).sort_values(
         ["id", "limit", "cross_on", "cross_off", "column"]

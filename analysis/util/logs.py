@@ -10,51 +10,72 @@ IPERF_PACKET_BYTES = 1432
 def read_mahimahi(path):
     start = None
     rows = []
-    for line in path.read_text().splitlines():
-        if line.startswith("# init timestamp:"):
-            start = int(line.split(":")[1])
-            continue
-        fields = line.split()
-        if len(fields) >= 3 and fields[1] in ("+", "-", "#"):
-            ms = int(fields[0])
-            delay = int(fields[3]) if fields[1] == "-" else 0
-            rows.append(
-                (ms / 1000, (ms - delay) / 1000, fields[1], int(fields[2]), delay)
-            )
+
+    with path.open() as file:
+        for line in file:
+            if line.startswith("# init timestamp:"):
+                start = int(line.split(":")[1])
+                continue
+
+            # Unused delivery opportunities, millions of them on the policer's fast link
+            if " # " in line:
+                continue
+
+            fields = line.split()
+            if len(fields) >= 3 and fields[1] in ("+", "-"):
+                ms = int(fields[0])
+                delay = int(fields[3]) if fields[1] == "-" else 0
+                rows.append(
+                    (ms / 1000, (ms - delay) / 1000, fields[1], int(fields[2]), delay)
+                )
+
     columns = ["time", "arrival", "kind", "bytes", "delay"]
+
     return start, pd.DataFrame(rows, columns=columns)
 
 
 # FRAMETRACE lines from one side's log, as {stage: {rtp_timestamp: fields}}
 def read_frame_trace(path):
     stages = {}
-    for line in path.read_text().splitlines():
+
+    with path.open() as file:
+        lines = [line for line in file if "FRAMETRACE " in line]
+
+    for line in lines:
         _, found, rest = line.partition("FRAMETRACE ")
         if not found:
             continue
+
         fields = {}
         stage = None
+
         for token in rest.split():
             key, _, value = token.partition("=")
             if key == "stage":
                 stage = value
             elif value.lstrip("-").isdigit():
                 fields[key] = int(value)
+
         if stage is None or "rtp_timestamp" not in fields:
             continue
+
         stages.setdefault(stage, {})[fields["rtp_timestamp"]] = fields
+
     return stages
 
 
 # Per-frame latency by component, keyed by render time in seconds
 def frame_latency(sender_trace, receiver_trace, queuing_ms):
     rows = []
+
     for wire_ts, frame in sender_trace["sending"].items():
         encoder_ts = frame["encoder_rtp_timestamp"]
+
         try:
             first_sent = sender_trace["first_packet_sent"][wire_ts]["utc_ms"]
             capture = sender_trace["captured"][encoder_ts]["utc_ms"]
             encode = sender_trace["encoded"][encoder_ts]["utc_ms"]
+
             complete, start, end, render = (
                 receiver_trace[stage][wire_ts]["utc_ms"]
                 for stage in ("complete", "decode_start", "decode_end", "rendered")
@@ -64,6 +85,7 @@ def frame_latency(sender_trace, receiver_trace, queuing_ms):
             continue
 
         queuing = queuing_ms(first_sent, complete)
+
         rows.append(
             {
                 "time": render / 1000,
@@ -75,6 +97,7 @@ def frame_latency(sender_trace, receiver_trace, queuing_ms):
                 "decode": max(0, end - start),
             }
         )
+
     return pd.DataFrame(rows).sort_values("time")
 
 
@@ -89,9 +112,8 @@ def read_run(run):
     seconds = params["seconds"]
 
     start, link = read_mahimahi(run / "mm-uplink.log")
-    packets = link[link["kind"] != "#"]
-    is_cross = packets["bytes"] == IPERF_PACKET_BYTES
-    video, cross = packets[~is_cross], packets[is_cross]
+    is_cross = link["bytes"] == IPERF_PACKET_BYTES
+    video, cross = link[~is_cross], link[is_cross]
     video_out, cross_out = video[video["kind"] == "-"], cross[cross["kind"] == "-"]
 
     sender_trace = read_frame_trace(run / "sender.log")
